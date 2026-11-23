@@ -9,6 +9,24 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Atkinson+Hyperlegible+Mono:wght@400;500;700&family=Work+Sans:wght@400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
+  /* === Más contraste en casillas === */
+input, select, textarea {
+  border: 2px solid #8b95a1 !important;
+  background-color: #2b3038 !important;
+  color: #ffffff !important;
+}
+input:focus, select:focus, textarea:focus {
+  border-color: #fbb024 !important;
+  outline: none !important;
+  box-shadow: 0 0 0 3px rgba(251,176,36,.35) !important;
+}
+input::placeholder, textarea::placeholder {
+  color: #a9b2bc !important;
+  opacity: 1 !important;
+}
+label {
+  color: #d5dbe1 !important;
+}
 :root{
   --bg: #15181A;
   --surface: #1F2427;

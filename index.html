@@ -185,6 +185,22 @@ input,select{font-family:inherit;}
 .notice-toggle .notice{margin:6px 0 0 0;}
 .subhead{font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:0.05em; margin-bottom:10px; font-weight:600;}
 .loading{text-align:center; padding:30px; color:var(--muted); font-size:13px;}
+/* ---------- buscador (pestaña Mensual) ---------- */
+.busq{padding:0;}
+.busq > summary{list-style:none; cursor:pointer; padding:16px; font-size:19px; font-weight:700; color:var(--amber); display:flex; align-items:center; justify-content:space-between;}
+.busq > summary::-webkit-details-marker{display:none;}
+.busq > summary::after{content:"▾"; font-size:18px;}
+.busq[open] > summary::after{content:"▴";}
+.busq-body{padding:0 16px 16px;}
+.busq-body .field label{font-size:13px;}
+.busq-body .field input, .busq-body .field select{font-size:17px; padding:12px;}
+.busq-body .btn{font-size:16px; padding:14px;}
+.busq-info{margin:14px 0 4px; font-size:16px; color:var(--ink); font-weight:600;}
+.busq-res{cursor:pointer;}
+.busq-fecha{font-size:17px; font-weight:700;}
+.busq-imp{font-size:18px; font-weight:700;}
+.busq-tit{font-size:16px; margin-top:4px;}
+.busq-det{font-size:14px; color:var(--muted); margin-top:2px;}
 </style>
 </head>
 <body>
@@ -331,6 +347,9 @@ let state = {
   masterPinUnlocked: false,
   editRequiereMaster: false,
   pendingEditCierreId: null,
+  busq: { texto:'', min:'', max:'', desde:'', hasta:'', tipo:'todo' },
+  busqHecha: false,
+  busqAbierto: false,
 };
 
 const PROTECTED_TABS = ['cierre'];
@@ -2412,6 +2431,7 @@ function renderMensualTab(c){
 
   c.innerHTML = `
     <div class="section-title">Cierre mensual<span class="sub">${esMesActual ? 'mes en curso' : ''}</span></div>
+    ${busquedaHTML()}
     <div class="card" style="display:flex; align-items:center; justify-content:space-between; padding:12px 16px;">
       <button class="btn btn-ghost" style="width:auto; padding:8px 14px;" onclick="changeMes(-1)">‹</button>
       <div class="display" style="font-size:19px;">${monthLabel(mes)}</div>
@@ -2490,6 +2510,144 @@ function renderMensualTab(c){
     </div>
     `}
   `;
+}
+
+/* ---------- BUSCADOR (pestaña Mensual) ----------
+   Busca en TODO lo guardado: servicios y gastos archivados en los cierres, los que siguen
+   sin cerrar, gastos periódicos y mantenimientos. Por palabra, importe, fechas y tipo. */
+const BUSQ_SINONIMOS = {
+  rueda:['neumatico','cubierta'], neumatico:['rueda','cubierta'], cubierta:['rueda','neumatico'],
+  gasoil:['gasolina','combustible','diesel'], gasolina:['gasoil','combustible','diesel'], combustible:['gasolina','gasoil','diesel'], diesel:['gasolina','gasoil','combustible'],
+  aeropuerto:['lavacolla','rosalia'], lavacolla:['aeropuerto'],
+  taller:['mecanico','reparacion'], mecanico:['taller','reparacion'],
+};
+function normTxt(t){ return String(t==null?'':t).normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase(); }
+function raizPalabra(p){
+  p = normTxt(p);
+  if(p.length > 5 && p.endsWith('es')) return p.slice(0,-2);
+  if(p.length > 3 && p.endsWith('s')) return p.slice(0,-1);
+  return p;
+}
+function variantesPalabra(w){ const r = raizPalabra(w); return [r, ...(BUSQ_SINONIMOS[r] || [])]; }
+function itemsBusqueda(){
+  const CATS = [...CAT_DIARIO, ...CAT_DIARIO_LEGACY, ...CAT_PERIODICO];
+  const out = [];
+  const servicio = (s, chofer, abrir) => out.push({
+    clase:'servicio', fecha:s.fecha||'', hora:s.hora||'', titulo:s.cliente || 'Servicio',
+    detalle:[s.origen, s.destino].filter(Boolean).join(' → '), importe:+s.importe||0, chofer,
+    anulado: s.estado === 'anulado', texto:[s.cliente, s.origen, s.destino, s.taxi, s.pago].join(' '), abrir });
+  const gasto = (g, chofer, abrir) => out.push({
+    clase:'gasto', fecha:g.fecha||'', hora:'', titulo:catLabel(CATS, g.categoria) + (g.tipo === 'periodico' ? ' (fijo)' : ''),
+    detalle:g.nota || '', importe:+g.importe||0, chofer, anulado:false,
+    texto:[catLabel(CATS, g.categoria), g.categoria, g.nota].join(' '), abrir });
+  state.cierres.forEach(c => {
+    (Array.isArray(c.serviciosArchivados) ? c.serviciosArchivados : []).forEach(s => servicio({ ...s, fecha: s.fecha || c.fecha }, c.chofer, { cierre:c.id }));
+    (Array.isArray(c.gastosArchivados) ? c.gastosArchivados : []).forEach(g => gasto({ ...g, fecha: g.fecha || c.fecha }, c.chofer, { cierre:c.id }));
+  });
+  state.servicios.forEach(s => servicio(s, s.chofer, { servicio:s.id }));
+  state.gastos.forEach(g => gasto(g, g.chofer, { gasto:g.id, tipo:g.tipo }));
+  state.mantenimientos.forEach(m => out.push({
+    clase:'mantenimiento', fecha:m.fecha||'', hora:'', titulo:m.tipo || 'Mantenimiento',
+    detalle:[m.taller, m.km ? m.km + ' km' : '', m.nota].filter(Boolean).join(' · '), importe:+m.coste||0, chofer:'', anulado:false,
+    texto:[m.tipo, m.taller, m.nota].join(' '), abrir:{ mant:m.id } }));
+  return out;
+}
+function buscarMovimientos(b){
+  const palabras = normTxt(b.texto).split(/\s+/).filter(Boolean);
+  let min = b.min === '' ? null : +b.min, max = b.max === '' ? null : +b.max;
+  if(min != null && max != null && min > max){ const t = min; min = max; max = t; }
+  return itemsBusqueda().filter(r => {
+    if(b.tipo !== 'todo' && r.clase !== b.tipo) return false;
+    if(b.desde && r.fecha < b.desde) return false;
+    if(b.hasta && r.fecha > b.hasta) return false;
+    if(min != null && r.importe < min - 0.001) return false;
+    if(max != null && r.importe > max + 0.001) return false;
+    if(palabras.length){
+      const h = normTxt(r.titulo + ' ' + r.detalle + ' ' + r.texto);
+      if(!palabras.every(w => variantesPalabra(w).some(v => h.includes(v)))) return false;
+    }
+    return true;
+  }).sort((a,b2) => (b2.fecha||'').localeCompare(a.fecha||'') || (b2.hora||'').localeCompare(a.hora||''));
+}
+const BUSQ_ICONO = { servicio:'🚕', gasto:'🧾', mantenimiento:'🔧' };
+function resultadosBusquedaHTML(){
+  if(!state.busqHecha) return '';
+  const res = buscarMovimientos(state.busq);
+  window._busqRes = res;
+  if(!res.length) return `<div class="notice" id="bq-resultados" style="margin-top:14px; font-size:15px;">No hay nada que coincida.${state.busq.texto ? ' Prueba con menos letras (por ejemplo «rued» o «neum») o quita el filtro de importe.' : ''}</div>`;
+  const LIM = 150;
+  const total = res.filter(r => !r.anulado).reduce((a,r) => a + r.importe, 0);
+  return `<div class="busq-info" id="bq-resultados">${res.length} resultado${res.length===1?'':'s'} · total €${fmt(total)}${res.length > LIM ? ` <span style="color:var(--muted); font-weight:400;">(se ven los ${LIM} más recientes)</span>` : ''}</div>
+    ${res.slice(0, LIM).map((r, i) => {
+      const f = r.fecha ? new Date(r.fecha + 'T00:00:00').toLocaleDateString('es-ES', {weekday:'short', day:'2-digit', month:'2-digit', year:'2-digit'}) : 'Sin fecha';
+      return `<div class="entry busq-res" onclick="abrirResultadoBusqueda(${i})">
+        <div class="entry-top"><div class="busq-fecha">${f}${r.hora ? ' · ' + r.hora : ''}</div><div class="entry-amount busq-imp">€${fmt(r.importe)}</div></div>
+        <div class="busq-tit">${BUSQ_ICONO[r.clase] || ''} ${mcEsc(r.titulo)}${r.anulado ? ' <span class="tag anulado">anulado</span>' : ''}</div>
+        ${r.detalle ? `<div class="busq-det">${mcEsc(r.detalle)}</div>` : ''}
+        ${r.chofer ? `<div class="busq-det">${mcEsc(r.chofer)}</div>` : ''}
+      </div>`;
+    }).join('')}`;
+}
+function busquedaHTML(){
+  const b = state.busq;
+  const v = x => mcEsc(x == null ? '' : x);
+  return `
+    <details class="card busq" ${state.busqAbierto ? 'open' : ''} ontoggle="state.busqAbierto = this.open">
+      <summary>🔍 Buscar en todos los cierres</summary>
+      <div class="busq-body">
+        <div class="field"><label>Palabra (ruedas, aeropuerto, un cliente…)</label>
+          <input type="search" id="bq-texto" value="${v(b.texto)}" placeholder="Ej. ruedas" onkeydown="if(event.key==='Enter'){event.preventDefault(); buscarAhora();}">
+        </div>
+        <div class="row2 field">
+          <div><label>Importe desde (€)</label><input type="number" step="0.01" inputmode="decimal" id="bq-min" value="${v(b.min)}" placeholder="0"></div>
+          <div><label>Importe hasta (€)</label><input type="number" step="0.01" inputmode="decimal" id="bq-max" value="${v(b.max)}" placeholder="Sin límite"></div>
+        </div>
+        <div class="row2 field">
+          <div><label>Fecha desde</label><input type="date" id="bq-desde" value="${v(b.desde)}"></div>
+          <div><label>Fecha hasta</label><input type="date" id="bq-hasta" value="${v(b.hasta)}"></div>
+        </div>
+        <div class="field"><label>Buscar en</label>
+          <select id="bq-tipo">
+            ${[['todo','Todo'],['gasto','Gastos'],['servicio','Servicios'],['mantenimiento','Mantenimientos']].map(([k,l]) => `<option value="${k}" ${b.tipo===k?'selected':''}>${l}</option>`).join('')}
+          </select>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-ghost" onclick="limpiarBusqueda()">Limpiar</button>
+          <button class="btn btn-primary" onclick="buscarAhora()">Buscar</button>
+        </div>
+        ${resultadosBusquedaHTML()}
+      </div>
+    </details>`;
+}
+function buscarAhora(){
+  const val = id => (document.getElementById(id) || {}).value || '';
+  const b = { texto: val('bq-texto').trim(), min: val('bq-min'), max: val('bq-max'), desde: val('bq-desde'), hasta: val('bq-hasta'), tipo: val('bq-tipo') || 'todo' };
+  if(!b.texto && b.min === '' && b.max === '' && !b.desde && !b.hasta && b.tipo === 'todo'){ showToast('Escribe una palabra o pon un importe o unas fechas'); return; }
+  if(b.desde && b.hasta && b.desde > b.hasta){ showToast('"Fecha desde" no puede ser posterior a "Fecha hasta"'); return; }
+  state.busq = b; state.busqHecha = true; state.busqAbierto = true;
+  render();
+  setTimeout(() => { const el = document.getElementById('bq-resultados'); if(el) el.scrollIntoView({ behavior:'smooth', block:'start' }); }, 60);
+}
+function limpiarBusqueda(){
+  state.busq = { texto:'', min:'', max:'', desde:'', hasta:'', tipo:'todo' };
+  state.busqHecha = false;
+  window._busqRes = [];
+  render();
+}
+/* Al tocar un resultado se abre donde está guardado: su cierre, o la pestaña de servicios,
+   gastos o mantenimiento si aún no está cerrado. La búsqueda se conserva al volver a Mensual. */
+function abrirResultadoBusqueda(i){
+  const r = (window._busqRes || [])[i];
+  if(!r) return;
+  const a = r.abrir;
+  if(a.cierre){ editCierre(a.cierre); return; }
+  state.editingCierreId = null; state.editingServicioId = null; state.editingGastoId = null; state.editingMantenimientoId = null;
+  if(r.chofer && state.drivers.includes(r.chofer)) state.driver = r.chofer;
+  if(a.servicio){ state.editingServicioId = a.servicio; state.tab = 'servicios'; }
+  else if(a.gasto){ state.gastoTipo = a.tipo || 'diario'; state.editingGastoId = a.gasto; state.tab = 'gastos'; }
+  else if(a.mant){ state.editingMantenimientoId = a.mant; state.tab = 'mantenimiento'; }
+  render();
+  window.scrollTo(0,0);
 }
 
 /* ---------- ANUAL TAB ---------- */

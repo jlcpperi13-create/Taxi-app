@@ -3314,12 +3314,7 @@ function dibujarJustificante(doc, s, L){
   fila('PAGO:', (PAGO_TEXTO[s.pago] || s.pago || 'Efectivo').toUpperCase());
   if(s.origen){ izq('-ORIGEN:'); izq(s.origen); }
   if(s.destino){ izq('-DESTINO:'); izq(s.destino); }
-  y += 3;
-  izq('--- CLIENTE ---');
-  y += 2;
-  izq('NIF:');
-  izq('NOMBRE:' + (s.cliente ? ' ' + s.cliente : ''));
-  izq('DIRECCIÓN:');
+  // Es un recibo, no una factura: no lleva datos personales del cliente
   y += 3;
   centro('.........IVA.........');
   y += 1.5;

@@ -3151,8 +3151,9 @@ async function compartirPDFAnual(year){
    en cada servicio y la cuenta continúa desde ahí. */
 function normalizarRecibos(r){
   let ultimo = r && r.ultimo;
-  if(ultimo && typeof ultimo === 'object') ultimo = 0; // formato antiguo por años: se descarta
-  return { activo: !!(r && r.activo), desde: (r && r.desde) || '', desdeHora: (r && r.desdeHora) || '', ultimo: +ultimo || 0 };
+  const antiguo = !!(ultimo && typeof ultimo === 'object'); // formato antiguo por años: se descarta
+  if(antiguo) ultimo = 0;
+  return { activo: !!(r && r.activo) && !antiguo, desde: (r && r.desde) || '', desdeHora: (r && r.desdeHora) || '', ultimo: +ultimo || 0 };
 }
 function ultimoRecibo(){ return +((state.recibos || {}).ultimo) || 0; }
 function proximoRecibo(){ return ultimoRecibo() + 1; }
@@ -3292,9 +3293,9 @@ function dibujarJustificante(doc, s, L){
   const base = round2(carrera / (1 + ivaPct / 100)), cuota = round2(carrera - base);
   const basePeaje = round2(peaje / (1 + ivaPeajePct / 100)), cuotaPeaje = round2(peaje - basePeaje);
 
-  if(L.emisora) centro(L.emisora.toUpperCase());
+  centro(String(L.titular || '').toUpperCase());
   if(L.telefono) centro(L.telefono);
-  izq(String(L.titular || '').toUpperCase());
+  if(L.emisora) centro(L.emisora.toUpperCase());
   fila('Nº LICENCIA:', L.numero);
   if(L.matricula) fila('MATRICULA:', L.matricula);
   fila('N.I.F.:', L.nif);
@@ -3308,9 +3309,7 @@ function dibujarJustificante(doc, s, L){
   if(peaje) fila('PEAJES:', eur(peaje));
   if(propina) fila('VARIOS:', eur(propina));
   fila('TOTAL(I/IVA)', eur(total), true);
-  centro('******** COPIA ********');
   izq('IVA INCL. ' + pct(ivaPct));
-  centro('******** COPIA ********');
   if(s.hora) fila('HORA:', s.hora);
   fila('PAGO:', (PAGO_TEXTO[s.pago] || s.pago || 'Efectivo').toUpperCase());
   if(s.origen){ izq('-ORIGEN:'); izq(s.origen); }
@@ -3330,6 +3329,8 @@ function dibujarJustificante(doc, s, L){
   filaIva('TIP', 'BASE €', 'IVA €', 'TOT.€');
   filaIva(pct(ivaPct), fmt(base), fmt(cuota), fmt(carrera));
   if(peaje) filaIva(pct(ivaPeajePct), fmt(basePeaje), fmt(cuotaPeaje), fmt(peaje));
+  y += 4;
+  centro('******** COPIA ********');
   return y + 5;
 }
 async function generarJustificante(servicioId){

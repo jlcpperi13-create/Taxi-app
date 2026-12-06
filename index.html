@@ -360,8 +360,9 @@ let state = {
   busq: { texto:'', min:'', max:'', desde:'', hasta:'', tipo:'todo' },
   busqHecha: false,
   busqAbierto: false,
-  licencia: { titular:'', nif:'', numero:'', municipio:'Santiago de Compostela', matricula:'', telefono:'', direccion:'', iva:10, ivaPeaje:21 },
+  licencia: { titular:'', nif:'', numero:'', municipio:'Santiago de Compostela', matricula:'', telefono:'', direccion:'', emisora:'', iva:10, ivaPeaje:21 },
   justifContador: 0,
+  recibos: { activo:false, desde:'', desdeHora:'', ultimo:0 },
 };
 
 const PROTECTED_TABS = ['cierre'];
@@ -460,6 +461,7 @@ async function loadData(){
       if(typeof parsed.editRequiereMaster === 'boolean') state.editRequiereMaster = parsed.editRequiereMaster;
       if(parsed.licencia && typeof parsed.licencia === 'object') state.licencia = { ...state.licencia, ...parsed.licencia };
       if(parsed.justifContador) state.justifContador = +parsed.justifContador || 0;
+      if(parsed.recibos && typeof parsed.recibos === 'object') state.recibos = normalizarRecibos(parsed.recibos);
     }
   }catch(e){ /* keep defaults */ }
   if(!state.drivers.includes(state.driver)) state.driver = state.drivers[0];
@@ -493,7 +495,7 @@ async function saveMantenimientos(){
   catch(e){ showToast('No se pudo guardar (memoria del navegador llena o bloqueada).'); }
 }
 async function saveConfig(){
-  try{ lsSet('config-data', JSON.stringify({ drivers: state.drivers, driver: state.driver, pctEmpresa: state.pctEmpresa, pctEmpresaPorChofer: state.pctEmpresaPorChofer, tiposMantenimiento: state.tiposMantenimiento, lastTaxi: state.lastTaxi, pins: state.pins, masterPin: state.masterPin, editRequiereMaster: state.editRequiereMaster, licencia: state.licencia, justifContador: state.justifContador })); }
+  try{ lsSet('config-data', JSON.stringify({ drivers: state.drivers, driver: state.driver, pctEmpresa: state.pctEmpresa, pctEmpresaPorChofer: state.pctEmpresaPorChofer, tiposMantenimiento: state.tiposMantenimiento, lastTaxi: state.lastTaxi, pins: state.pins, masterPin: state.masterPin, editRequiereMaster: state.editRequiereMaster, licencia: state.licencia, justifContador: state.justifContador, recibos: state.recibos })); }
   catch(e){ showToast('No se pudo guardar (memoria del navegador llena o bloqueada).'); }
 }
 
@@ -1290,6 +1292,7 @@ function archivedServicioRowHTML(s, cierreId){
       ${s.descuentoPct ? `<span class="tag">-${fmt(s.descuentoPct)}%</span>` : ''}
       ${s.autopistaIncluida ? `<span class="tag">+autopista €${fmt(s.autopistaIncluida)}</span>` : ''}
       ${propina ? `<span class="tag pag">propina €${fmt(propina)}</span>` : ''}
+      ${reciboTagHTML(s)}
     </div>
   </div>`;
 }
@@ -1334,6 +1337,7 @@ function servicioArchivadoFormHTML(cierre){
         </select>
       </div>
     </div>
+    ${reciboCampoHTML('sa-recibo', s, false)}
     <div class="row2 field">
       <div><label>Autopista incluida (€)</label><input type="number" step="0.01" id="sa-autopista-incluida" value="${s.autopistaIncluida || ''}" placeholder="0.00"></div>
       <div><label>Propina (€)</label><input type="number" step="0.01" id="sa-propina" value="${s.propina || ''}" placeholder="0.00"></div>
@@ -1385,6 +1389,7 @@ function nuevoServicioArchivadoFormHTML(cierre){
         </select>
       </div>
     </div>
+    ${reciboCampoHTML('na-recibo', null, true)}
     <div class="row2 field">
       <div><label>Autopista incluida (€)</label><input type="number" step="0.01" id="na-autopista-incluida" placeholder="0.00"></div>
       <div><label>Propina (€)</label><input type="number" step="0.01" id="na-propina" placeholder="0.00"></div>
@@ -1431,6 +1436,10 @@ async function addServicioArchivado(cierreId){
     chofer: cierre.chofer,
     añadidoDespues: true,
   };
+  if(!leerReciboForm('na-recibo', s, null)) return;
+  ajustarCuentaTrasManual(s);
+  asignarReciboSiToca(s);
+  await saveConfig();
   if(!Array.isArray(cierre.serviciosArchivados)) cierre.serviciosArchivados = [];
   cierre.serviciosArchivados.push(s);
   cierre.serviciosArchivados = ordenarPorHora(cierre.serviciosArchivados);
@@ -1468,6 +1477,8 @@ async function saveServicioArchivado(cierreId, servicioId){
   const autopistaEl = document.getElementById('sa-autopista-incluida');
   const autopistaIncluida = (autopistaEl && autopistaEl.value) ? round2(autopistaEl.value) : '';
   const prev = cierre.serviciosArchivados[idx];
+  const reciboTmp = { id: prev.id };
+  if(!leerReciboForm('sa-recibo', reciboTmp, prev.justifNum || null)) return;
   const nuevoEstado = document.getElementById('sa-estado').value;
   const importeAnteriorContable = prev.estado !== 'anulado' ? (+prev.importe || 0) : 0;
   const importeNuevoContable = nuevoEstado !== 'anulado' ? importeFinal : 0;
@@ -1488,6 +1499,12 @@ async function saveServicioArchivado(cierreId, servicioId){
     estado: nuevoEstado,
     taxi: document.getElementById('sa-taxi').value.trim(),
   };
+  const sGuardado = cierre.serviciosArchivados[idx];
+  if(reciboTmp.justifNum) sGuardado.justifNum = reciboTmp.justifNum; else delete sGuardado.justifNum;
+  if(reciboTmp._reciboManual) sGuardado._reciboManual = true;
+  ajustarCuentaTrasManual(sGuardado);
+  asignarReciboSiToca(sGuardado);
+  await saveConfig();
   state.editingServicioArchivadoId = null;
   await saveCierres();
   showToast('Servicio y facturado actualizados');
@@ -2097,6 +2114,7 @@ function renderServiciosTab(c){
       ${editing ? `<button class="btn btn-primary" style="margin-top:10px; font-size:16px; padding:14px;" onclick="generarJustificante('${editing.id}')">📄 Justificante PDF</button>` : ''}
       <div class="field" style="margin-top:14px;"><label>Propina / redondeo cobrado de más (€)</label><input type="number" step="0.01" id="s-propina" value="${s.propina || ''}" placeholder="0.00"></div>
       <details class="notice-toggle" style="margin-top:-2px;"><summary>Info</summary><div class="notice">Solo aplica si se pagó con tarjeta o transferencia y el cobro fue superior al importe del servicio. Va 100% para el chofer y no se reparte con la empresa.</div></details>
+      ${reciboCampoHTML('s-recibo', editing, !editing)}
       <div class="field"><label>Estado</label>
         <select id="s-estado">
           <option value="pag" ${s.estado==='pag'?'selected':''}>Pagado</option>
@@ -2136,6 +2154,7 @@ function servicioRowHTML(s){
       ${s.descuentoPct ? `<span class="tag">-${fmt(s.descuentoPct)}%</span>` : ''}
       ${s.autopistaIncluida ? `<span class="tag">+autopista €${fmt(s.autopistaIncluida)}</span>` : ''}
       ${propina ? `<span class="tag pag">propina €${fmt(propina)}</span>` : ''}
+      ${reciboTagHTML(s)}
     </div>
   </div>`;
 }
@@ -2192,12 +2211,17 @@ async function saveServicio(id){
     taxi: document.getElementById('s-taxi').value.trim(),
     chofer: state.driver,
   };
+  const prevNumS = id ? ((state.servicios.find(x=>x.id===id) || {}).justifNum || null) : null;
+  if(!leerReciboForm('s-recibo', s, prevNumS)) return;
   if(id){
     const idx = state.servicios.findIndex(x=>x.id===id);
     state.servicios[idx] = s;
   } else {
     state.servicios.push(s);
   }
+  ajustarCuentaTrasManual(s);
+  asignarReciboSiToca(s);
+  await saveConfig();
   if(s.taxi && s.taxi !== state.lastTaxi){ state.lastTaxi = s.taxi; await saveConfig(); }
   state.editingServicioId = null;
   await saveServicios();
@@ -2551,7 +2575,7 @@ function itemsBusqueda(){
   const servicio = (s, chofer, abrir) => out.push({
     clase:'servicio', id:s.id, fecha:s.fecha||'', hora:s.hora||'', titulo:s.cliente || 'Servicio',
     detalle:[s.origen, s.destino].filter(Boolean).join(' → '), importe:+s.importe||0, chofer,
-    anulado: s.estado === 'anulado', texto:[s.cliente, s.origen, s.destino, s.taxi, s.pago].join(' '), abrir });
+    anulado: s.estado === 'anulado', recibo: s.justifNum || '', texto:[s.cliente, s.origen, s.destino, s.taxi, s.pago, s.justifNum].join(' '), abrir });
   const gasto = (g, chofer, abrir) => out.push({
     clase:'gasto', fecha:g.fecha||'', hora:'', titulo:catLabel(CATS, g.categoria) + (g.tipo === 'periodico' ? ' (fijo)' : ''),
     detalle:g.nota || '', importe:+g.importe||0, chofer, anulado:false,
@@ -2598,7 +2622,7 @@ function resultadosBusquedaHTML(){
       const f = r.fecha ? new Date(r.fecha + 'T00:00:00').toLocaleDateString('es-ES', {weekday:'short', day:'2-digit', month:'2-digit', year:'2-digit'}) : 'Sin fecha';
       return `<div class="entry busq-res" onclick="abrirResultadoBusqueda(${i})">
         <div class="entry-top"><div class="busq-fecha">${f}${r.hora ? ' · ' + r.hora : ''}</div><div class="entry-amount busq-imp">€${fmt(r.importe)}</div></div>
-        <div class="busq-tit">${BUSQ_ICONO[r.clase] || ''} ${mcEsc(r.titulo)}${r.anulado ? ' <span class="tag anulado">anulado</span>' : ''}</div>
+        <div class="busq-tit">${BUSQ_ICONO[r.clase] || ''} ${mcEsc(r.titulo)}${r.anulado ? ' <span class="tag anulado">anulado</span>' : ''}${r.recibo ? ` <span class="tag" style="color:var(--amber); border-color:var(--amber-dim);">Nº ${mcEsc(r.recibo)}</span>` : ''}</div>
         ${r.detalle ? `<div class="busq-det">${mcEsc(r.detalle)}</div>` : ''}
         ${r.chofer ? `<div class="busq-det">${mcEsc(r.chofer)}</div>` : ''}
         ${r.clase === 'servicio' && !r.anulado ? `<button type="button" class="btn btn-ghost" style="margin-top:8px; font-size:15px; padding:11px; border-color:var(--amber-dim); color:var(--amber);" onclick="event.stopPropagation(); generarJustificante('${r.id}')">📄 Justificante</button>` : ''}
@@ -2612,7 +2636,7 @@ function busquedaHTML(){
     <details class="card busq" ${state.busqAbierto ? 'open' : ''} ontoggle="state.busqAbierto = this.open">
       <summary>🔍 Buscar en todos los cierres</summary>
       <div class="busq-body">
-        <div class="field"><label>Palabra (ruedas, aeropuerto, un cliente…)</label>
+        <div class="field"><label>Palabra o nº de recibo (ruedas, aeropuerto, 1045…)</label>
           <input type="search" id="bq-texto" value="${v(b.texto)}" placeholder="Ej. ruedas" onkeydown="if(event.key==='Enter'){event.preventDefault(); buscarAhora();}">
         </div>
         <div class="row2 field">
@@ -3120,6 +3144,103 @@ async function compartirPDFAnual(year){
   }
 }
 
+/* ---------- NUMERACIÓN DE RECIBOS (la misma que el taxímetro) ----------
+   El taxímetro da a cada servicio un número consecutivo que nunca se reinicia (ni con el año).
+   Aquí se sigue la misma cuenta: se parte del último recibo del taxímetro (número, fecha y hora)
+   y cada servicio posterior recibe el siguiente al guardarlo. El número se puede corregir a mano
+   en cada servicio y la cuenta continúa desde ahí. */
+function normalizarRecibos(r){
+  let ultimo = r && r.ultimo;
+  if(ultimo && typeof ultimo === 'object') ultimo = 0; // formato antiguo por años: se descarta
+  return { activo: !!(r && r.activo), desde: (r && r.desde) || '', desdeHora: (r && r.desdeHora) || '', ultimo: +ultimo || 0 };
+}
+function ultimoRecibo(){ return +((state.recibos || {}).ultimo) || 0; }
+function proximoRecibo(){ return ultimoRecibo() + 1; }
+function siguienteRecibo(){
+  if(!state.recibos) state.recibos = normalizarRecibos({});
+  state.recibos.ultimo = ultimoRecibo() + 1;
+  return String(state.recibos.ultimo);
+}
+const claveFH = (fecha, hora, defHora) => (fecha || '') + ' ' + (hora || defHora || '99:99');
+function asignarReciboSiToca(s){
+  const r = state.recibos;
+  if(!r || !r.activo || !s || s.justifNum || s.estado === 'anulado') return false;
+  if(claveFH(s.fecha, s.hora) <= claveFH(r.desde, r.desdeHora, '23:59')) return false;
+  s.justifNum = siguienteRecibo();
+  return true;
+}
+function todosLosServiciosRef(){
+  const lista = [];
+  state.cierres.forEach(c => (Array.isArray(c.serviciosArchivados) ? c.serviciosArchivados : []).forEach(s => lista.push(s)));
+  state.servicios.forEach(s => lista.push(s));
+  return lista;
+}
+/* Lee la casilla "Nº recibo" de un formulario. Devuelve false si el usuario cancela. */
+function leerReciboForm(inputId, destino, prevNum){
+  const el = document.getElementById(inputId);
+  const raw = el ? String(el.value).trim() : '';
+  if(raw === ''){ if(prevNum) destino.justifNum = prevNum; return true; }
+  const n = parseInt(raw, 10);
+  if(!(n > 0)){ showToast('El nº de recibo no es válido'); return false; }
+  if(String(n) === String(prevNum)){ destino.justifNum = prevNum; return true; }
+  const dup = todosLosServiciosRef().find(x => x.id !== destino.id && String(x.justifNum) === String(n));
+  if(dup && !confirm(`El recibo nº ${n} ya lo tiene el servicio del ${fechaDMY(dup.fecha)}${dup.hora ? ' a las ' + dup.hora : ''}.\n\n¿Guardarlo igualmente?`)) return false;
+  destino.justifNum = String(n);
+  destino._reciboManual = true;
+  return true;
+}
+/* Tras corregir un número a mano: si es el servicio más reciente con número, la cuenta sigue desde él */
+function ajustarCuentaTrasManual(s){
+  if(!s || !s._reciboManual) return;
+  delete s._reciboManual;
+  if(!state.recibos) state.recibos = normalizarRecibos({});
+  const n = +s.justifNum;
+  const masReciente = todosLosServiciosRef().filter(x => x.justifNum && x.id !== s.id)
+    .every(x => claveFH(x.fecha, x.hora) <= claveFH(s.fecha, s.hora));
+  if(masReciente || n > ultimoRecibo()) state.recibos.ultimo = n;
+}
+async function empezarNumeracion(){
+  const v = id => (document.getElementById(id) || {}).value || '';
+  const n = parseInt(v('rec-ultimo'), 10), fecha = v('rec-fecha'), hora = v('rec-hora');
+  if(!(n > 0)){ showToast('Escribe el número del último recibo'); return; }
+  if(!fecha){ showToast('Pon la fecha de ese recibo'); return; }
+  const corte = claveFH(fecha, hora, '23:59');
+  const todos = todosLosServiciosRef();
+  const validos = todos.filter(s => s.estado !== 'anulado')
+    .sort((a,b) => claveFH(a.fecha, a.hora).localeCompare(claveFH(b.fecha, b.hora)));
+  const mismo = hora ? validos.find(s => s.fecha === fecha && s.hora === hora) : null;
+  const posteriores = validos.filter(s => claveFH(s.fecha, s.hora) > corte);
+  const txt = `${fechaDMY(fecha)}${hora ? ' a las ' + hora : ''}`;
+  const aviso = (state.recibos && state.recibos.activo ? 'ATENCIÓN: ya tienes la numeración en marcha. Si sigues, se rehace entera.\n\n' : '') +
+    `Último recibo del taxímetro: nº ${n} (${txt}).\n` +
+    (mismo ? `El servicio de esa misma hora quedará con el nº ${n}.\n` : '') +
+    `Los ${posteriores.length} servicios posteriores irán del nº ${n + 1} al nº ${n + posteriores.length}.\n\n¿Continuar?`;
+  if(!confirm(aviso)) return;
+  todos.forEach(s => { delete s.justifNum; });
+  state.recibos = { activo:true, desde:fecha, desdeHora:hora, ultimo:n };
+  if(mismo) mismo.justifNum = String(n);
+  posteriores.forEach(s => { s.justifNum = siguienteRecibo(); });
+  await saveCierres(); await saveServicios(); await saveConfig();
+  showToast(posteriores.length ? `Numerados ${posteriores.length} servicios: del ${n + 1} al ${ultimoRecibo()}` : `Numeración lista: el próximo será el ${proximoRecibo()}`);
+  render();
+}
+async function corregirSiguienteRecibo(){
+  const n = parseInt((document.getElementById('rec-siguiente') || {}).value, 10);
+  if(!(n > 0)){ showToast('Escribe el número que tiene que llevar el próximo servicio'); return; }
+  state.recibos.ultimo = n - 1;
+  await saveConfig();
+  showToast(`El próximo servicio llevará el nº ${n}`);
+  render();
+}
+function reciboTagHTML(s){ return s && s.justifNum ? `<span class="tag" style="color:var(--amber); border-color:var(--amber-dim);">Nº ${s.justifNum}</span>` : ''; }
+function reciboCampoHTML(id, s, esNuevo){
+  const r = state.recibos || {};
+  const ph = (r.activo && !(s && s.justifNum)) ? `Automático: ${proximoRecibo()}` : 'Sin número';
+  return `<div class="field"><label>Nº recibo (igual que el taxímetro)</label>
+    <input type="number" inputmode="numeric" id="${id}" value="${s && s.justifNum ? mcEsc(s.justifNum) : ''}" placeholder="${ph}">
+  </div>`;
+}
+
 /* ---------- JUSTIFICANTE PDF DE UN SERVICIO (formato ticket) ---------- */
 function saveLicencia(){
   const v = id => (document.getElementById(id) || {}).value || '';
@@ -3128,7 +3249,7 @@ function saveLicencia(){
   state.licencia = {
     titular: v('lic-titular').trim(), nif: v('lic-nif').trim().toUpperCase(), numero: v('lic-numero').trim(),
     municipio: v('lic-municipio').trim(), matricula: v('lic-matricula').trim().toUpperCase(),
-    telefono: v('lic-telefono').trim(), direccion: v('lic-direccion').trim(),
+    telefono: v('lic-telefono').trim(), direccion: v('lic-direccion').trim(), emisora: v('lic-emisora').trim(),
     iva: isNaN(iva) ? 10 : iva,
     ivaPeaje: isNaN(ivaPeaje) ? 21 : ivaPeaje,
   };
@@ -3149,78 +3270,67 @@ const PAGO_TEXTO = { efectivo:'Efectivo', tarjeta:'Tarjeta', tpv:'Tarjeta', tran
 function fechaDMY(iso){ return iso ? iso.split('-').reverse().join('/') : ''; }
 function pdfTxt(t){ return String(t == null ? '' : t).replace(/→/g, '-').replace(/[^\x20-\x7E -ÿ€]/g, ''); }
 function dibujarJustificante(doc, s, L){
-  const W = 80, M = 6;
+  /* Copia con el mismo formato que el ticket impreso por el taxímetro */
+  const W = 80, M = 5, TAM = 10.5;
   let y = 9;
-  const fuente = (size, bold) => { doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(size); };
-  const centro = (t, size, bold) => { fuente(size, bold); doc.splitTextToSize(pdfTxt(t), W - 2*M).forEach(l => { doc.text(l, W/2, y, { align:'center' }); y += size * 0.42 + 1.2; }); };
-  const fila = (a, b, size, bold) => { size = size || 9; fuente(size, bold); doc.text(pdfTxt(a), M, y); doc.text(pdfTxt(b), W - M, y, { align:'right' }); y += size * 0.42 + 1.8; };
-  const parrafo = (etq, t) => {
-    fuente(9, true); doc.text(pdfTxt(etq), M, y);
-    const ancho = doc.getTextWidth(pdfTxt(etq) + ' ');
-    fuente(9, false);
-    const lineas = doc.splitTextToSize(pdfTxt(t), W - 2*M - ancho);
-    lineas.forEach((l, i) => { doc.text(l, M + ancho, y); y += 9 * 0.42 + 1.4; });
-    y += 0.4;
-  };
-  const linea = () => { y += 0.5; doc.setLineDashPattern([1, 1], 0); doc.setDrawColor(120); doc.line(M, y, W - M, y); doc.setLineDashPattern([], 0); y += 4.5; };
-
-  centro('TAXI', 15, true);
-  centro(L.titular, 10.5, true);
-  centro('NIF: ' + L.nif, 9);
-  centro('Licencia nº ' + L.numero + (L.municipio ? ' · ' + L.municipio : ''), 9);
-  if(L.matricula) centro('Matrícula: ' + L.matricula, 9);
-  if(L.direccion) centro(L.direccion, 8.5);
-  if(L.telefono) centro('Tel. ' + L.telefono, 8.5);
-  linea();
-  centro('JUSTIFICANTE DE SERVICIO', 10.5, true);
-  centro('Nº ' + s.justifNum, 9.5);
-  y += 1;
-  fila('Fecha: ' + fechaDMY(s.fecha), s.hora ? 'Hora: ' + s.hora : '', 9.5);
-  if(s.origen) parrafo('Origen:', s.origen);
-  if(s.destino) parrafo('Destino:', s.destino);
-  if(s.cliente) parrafo('Cliente:', s.cliente);
-  fila('Forma de pago', PAGO_TEXTO[s.pago] || s.pago || 'Efectivo', 9);
-  linea();
+  const salto = (t) => (t || TAM) * 0.40 + 1.0;
+  const fuente = (bold, t) => { doc.setFont('courier', bold ? 'bold' : 'normal'); doc.setFontSize(t || TAM); };
+  const centro = (t, bold) => { fuente(bold); doc.splitTextToSize(pdfTxt(t), W - 2*M).forEach(l => { doc.text(l, W/2, y, { align:'center' }); y += salto(); }); };
+  const izq = (t, bold) => { fuente(bold); doc.splitTextToSize(pdfTxt(t), W - 2*M).forEach(l => { doc.text(l, M, y); y += salto(); }); };
+  const fila = (a, b, bold) => { fuente(bold); doc.text(pdfTxt(a), M, y); doc.text(pdfTxt(b), W - M, y, { align:'right' }); y += salto(); };
+  const eur = n => fmt(n) + 'EUR';
+  const pct = n => String(n).replace('.', ',') + '%';
+  const fechaCorta = iso => iso ? iso.slice(8,10) + '/' + iso.slice(5,7) + '/' + iso.slice(2,4) : '';
 
   const carrera = round2(+s.importe || 0);
   const peaje = round2(+s.autopistaIncluida || 0);
   const propina = round2(+s.propina || 0);
-  const totalServicio = round2(carrera + peaje);
+  // Como en el taxímetro: la propina va en VARIOS, suma al total pero no lleva IVA
+  const total = round2(carrera + peaje + propina);
   const pctDe = (v, def) => (v === '' || v == null || isNaN(+v)) ? def : +v;
   const ivaPct = pctDe(L.iva, 10), ivaPeajePct = pctDe(L.ivaPeaje, 21);
-  // Cada concepto con su tipo de IVA: carrera (10 %) y peaje (21 %)
-  const base = round2(carrera / (1 + ivaPct / 100));
-  const cuota = round2(carrera - base);
-  const basePeaje = round2(peaje / (1 + ivaPeajePct / 100));
-  const cuotaPeaje = round2(peaje - basePeaje);
-  const pct = n => String(n).replace('.', ',');
+  const base = round2(carrera / (1 + ivaPct / 100)), cuota = round2(carrera - base);
+  const basePeaje = round2(peaje / (1 + ivaPeajePct / 100)), cuotaPeaje = round2(peaje - basePeaje);
 
+  if(L.emisora) centro(L.emisora.toUpperCase());
+  if(L.telefono) centro(L.telefono);
+  izq(String(L.titular || '').toUpperCase());
+  fila('Nº LICENCIA:', L.numero);
+  if(L.matricula) fila('MATRICULA:', L.matricula);
+  fila('N.I.F.:', L.nif);
+  fila('FECHA:', fechaCorta(s.fecha));
+  fila('Nº RECIBO:', s.justifNum);
   if(+s.descuentoPct && s.precioBase != null){
-    fila('Precio carrera', '€' + fmt(+s.precioBase), 9);
-    fila('Descuento ' + pct(+s.descuentoPct) + '%', '-€' + fmt(round2(+s.precioBase - carrera)), 9);
+    fila('PRECIO:', eur(+s.precioBase));
+    fila('DTO. ' + pct(+s.descuentoPct) + ':', '-' + eur(round2(+s.precioBase - carrera)));
   }
-  fila('Carrera', '€' + fmt(carrera), 9.5);
-  if(peaje) fila('Peaje / autopista', '€' + fmt(peaje), 9.5);
-  y += 1;
-  if(peaje){
-    fila('Base imponible carrera', '€' + fmt(base), 9);
-    fila('IVA ' + pct(ivaPct) + '% carrera', '€' + fmt(cuota), 9);
-    fila('Base imponible peaje', '€' + fmt(basePeaje), 9);
-    fila('IVA ' + pct(ivaPeajePct) + '% peaje', '€' + fmt(cuotaPeaje), 9);
-  } else {
-    fila('Base imponible', '€' + fmt(base), 9);
-    fila('IVA ' + pct(ivaPct) + '%', '€' + fmt(cuota), 9);
-  }
+  fila('IMPORTE:', eur(carrera));
+  if(peaje) fila('PEAJES:', eur(peaje));
+  if(propina) fila('VARIOS:', eur(propina));
+  fila('TOTAL(I/IVA)', eur(total), true);
+  centro('******** COPIA ********');
+  izq('IVA INCL. ' + pct(ivaPct));
+  centro('******** COPIA ********');
+  if(s.hora) fila('HORA:', s.hora);
+  fila('PAGO:', (PAGO_TEXTO[s.pago] || s.pago || 'Efectivo').toUpperCase());
+  if(s.origen){ izq('-ORIGEN:'); izq(s.origen); }
+  if(s.destino){ izq('-DESTINO:'); izq(s.destino); }
+  y += 3;
+  izq('--- CLIENTE ---');
+  y += 2;
+  izq('NIF:');
+  izq('NOMBRE:' + (s.cliente ? ' ' + s.cliente : ''));
+  izq('DIRECCIÓN:');
+  y += 3;
+  centro('.........IVA.........');
   y += 1.5;
-  fila('TOTAL', '€' + fmt(totalServicio), 14, true);
-  if(propina){
-    fila('Propina (no sujeta a IVA)', '€' + fmt(propina), 9);
-    fila('Total cobrado', '€' + fmt(round2(totalServicio + propina)), 10, true);
-  }
-  linea();
-  centro('IVA incluido', 8.5);
-  centro('Gracias por su confianza', 8.5);
-  return y + 4;
+  // tabla de IVA en columnas
+  const cB = M + 33, cI = M + 50, cT = W - M;
+  const filaIva = (a, b, c, d) => { fuente(false); doc.text(pdfTxt(a), M, y); doc.text(pdfTxt(b), cB, y, { align:'right' }); doc.text(pdfTxt(c), cI, y, { align:'right' }); doc.text(pdfTxt(d), cT, y, { align:'right' }); y += salto(); };
+  filaIva('TIP', 'BASE €', 'IVA €', 'TOT.€');
+  filaIva(pct(ivaPct), fmt(base), fmt(cuota), fmt(carrera));
+  if(peaje) filaIva(pct(ivaPeajePct), fmt(basePeaje), fmt(cuotaPeaje), fmt(peaje));
+  return y + 5;
 }
 async function generarJustificante(servicioId){
   const loc = localizarServicio(servicioId);
@@ -3235,8 +3345,7 @@ async function generarJustificante(servicioId){
   }
   try{ await cargarJsPDF(); }catch(e){ showToast(e.message); return; }
   if(!s.justifNum){
-    state.justifContador = (+state.justifContador || 0) + 1;
-    s.justifNum = (s.fecha || todayISO()).slice(0, 4) + '-' + String(state.justifContador).padStart(4, '0');
+    s.justifNum = siguienteRecibo();
     await saveConfig();
     await loc.guardar();
   }
@@ -3256,10 +3365,10 @@ class LienzoTicket{
     this.c = canvas.getContext('2d');
     this.c.fillStyle = '#fff'; this.c.fillRect(0, 0, canvas.width, canvas.height);
     this.c.fillStyle = '#111'; this.c.strokeStyle = '#777'; this.c.lineWidth = 2;
-    this.negrita = false; this.tam = 10; this._fuente();
+    this.negrita = false; this.tam = 10; this.familia = 'helvetica'; this._fuente();
   }
-  _fuente(){ this.c.font = (this.negrita ? 'bold ' : '') + (this.tam * 0.3528 * this.k).toFixed(1) + 'px Helvetica, Arial, sans-serif'; }
-  setFont(n, estilo){ this.negrita = estilo === 'bold'; this._fuente(); }
+  _fuente(){ this.c.font = (this.negrita ? 'bold ' : '') + (this.tam * 0.3528 * this.k).toFixed(1) + 'px ' + (this.familia === 'courier' ? '"Courier New", Courier, "Liberation Mono", monospace' : 'Helvetica, Arial, sans-serif'); }
+  setFont(n, estilo){ this.familia = n; this.negrita = estilo === 'bold'; this._fuente(); }
   setFontSize(t){ this.tam = t; this._fuente(); }
   setDrawColor(){}
   setLineDashPattern(p){ this.c.setLineDash((p || []).map(x => x * this.k)); }
@@ -3486,6 +3595,7 @@ function renderAjustesTab(c){
     <div class="card">
       <div class="subhead">Datos de la licencia (para justificantes)</div>
       <div style="font-size:13px; color:var(--muted); margin-bottom:10px;">Salen en la cabecera de cada justificante PDF. Se rellenan una sola vez.</div>
+      <div class="field"><label>Cabecera / emisora (opcional)</label><input type="text" id="lic-emisora" value="${mcEsc(state.licencia.emisora || '')}" placeholder="Ej. RADIOTAXI SANTIAGO"></div>
       <div class="field"><label>Titular de la licencia (nombre o empresa)</label><input type="text" id="lic-titular" value="${mcEsc(state.licencia.titular)}" placeholder="Nombre y apellidos o razón social"></div>
       <div class="row2 field">
         <div><label>NIF / CIF</label><input type="text" id="lic-nif" value="${mcEsc(state.licencia.nif)}" placeholder="12345678Z"></div>
@@ -3505,6 +3615,27 @@ function renderAjustesTab(c){
       </div>
       <div class="field"><label>Dirección (opcional)</label><input type="text" id="lic-direccion" value="${mcEsc(state.licencia.direccion)}"></div>
       <button class="btn btn-ghost" onclick="saveLicencia()">Guardar datos de la licencia</button>
+    </div>
+
+    <div class="card">
+      <div class="subhead">Numeración de recibos (igual que el taxímetro)</div>
+      ${state.recibos && state.recibos.activo ? `
+        <div style="font-size:15px; margin-bottom:6px;">Último número dado: <b class="mono" style="color:var(--amber); font-size:18px;">${ultimoRecibo()}</b></div>
+        <div style="font-size:15px; margin-bottom:12px;">El próximo servicio llevará el <b class="mono" style="color:var(--amber); font-size:18px;">${proximoRecibo()}</b></div>
+        <div style="font-size:13px; color:var(--muted); margin-bottom:10px;">Si se descuadra con el taxímetro, pon aquí el número que tiene que llevar el próximo servicio (o corrígelo en el propio servicio).</div>
+        <div class="row2 field" style="align-items:end;">
+          <div><label>Próximo nº</label><input type="number" inputmode="numeric" id="rec-siguiente" placeholder="${proximoRecibo()}"></div>
+          <div><button class="btn btn-ghost" onclick="corregirSiguienteRecibo()">Corregir</button></div>
+        </div>
+        <details class="notice-toggle" style="margin-top:6px;"><summary>Rehacer la numeración desde un recibo</summary><div style="margin-top:10px;">` :
+      `<div style="font-size:13px; color:var(--muted); margin-bottom:12px;">Pon el último recibo que tengas del taxímetro (número, fecha y hora). Los servicios posteriores se numeran seguidos desde ahí, y cada servicio nuevo recibe el siguiente número al guardarlo. Como en el taxímetro, la cuenta no se reinicia nunca.</div><div>`}
+      <div class="field"><label>Nº del último recibo del taxímetro</label><input type="number" inputmode="numeric" id="rec-ultimo" placeholder="Ej. 1053"></div>
+      <div class="row2 field">
+        <div><label>Fecha de ese recibo</label><input type="date" id="rec-fecha" value="${(state.recibos && state.recibos.desde) || ''}"></div>
+        <div><label>Hora</label><input type="time" id="rec-hora" value="${(state.recibos && state.recibos.desdeHora) || ''}"></div>
+      </div>
+      <button class="btn ${state.recibos && state.recibos.activo ? 'btn-ghost' : 'btn-primary'}" onclick="empezarNumeracion()">${state.recibos && state.recibos.activo ? 'Rehacer numeración' : 'Empezar numeración'}</button>
+      </div>${state.recibos && state.recibos.activo ? '</details>' : ''}
     </div>
 
     <div class="card">
@@ -3572,6 +3703,7 @@ function buildBackupPayload(){
     editRequiereMaster: state.editRequiereMaster,
     licencia: state.licencia,
     justifContador: state.justifContador,
+    recibos: state.recibos,
     cierres: state.cierres,
     servicios: state.servicios,
     gastos: state.gastos,
@@ -3592,6 +3724,7 @@ async function applyBackupPayload(payload){
   if(typeof payload.editRequiereMaster === 'boolean') state.editRequiereMaster = payload.editRequiereMaster;
   if(payload.licencia && typeof payload.licencia === 'object') state.licencia = { ...state.licencia, ...payload.licencia };
   if(payload.justifContador) state.justifContador = Math.max(+state.justifContador || 0, +payload.justifContador || 0);
+  if(payload.recibos && typeof payload.recibos === 'object') state.recibos = normalizarRecibos(payload.recibos);
   if(!state.drivers.includes(state.driver)) state.driver = state.drivers[0];
   await saveCierres(); await saveServicios(); await saveGastos(); await saveMantenimientos(); await saveConfig();
   render();

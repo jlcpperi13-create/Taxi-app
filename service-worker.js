@@ -1,4 +1,4 @@
-const CACHE_NAME = "micontable-cache-v20";
+const CACHE_NAME = "micontable-cache-v24";
 const FILES_TO_CACHE = [
   "./",
   "./index.html",

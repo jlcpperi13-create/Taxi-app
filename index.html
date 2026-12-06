@@ -1298,7 +1298,7 @@ function servicioArchivadoFormHTML(cierre){
   const s = cierre.serviciosArchivados.find(x => x.id === state.editingServicioArchivadoId);
   if(!s) return '';
   return `
-  <div class="card" style="border-color:var(--amber-dim);">
+  <div class="card" id="sa-form" style="border-color:var(--amber-dim);">
     <div class="subhead">Editar servicio archivado</div>
     <div class="row2 field">
       <div><label>Fecha</label><input type="date" id="sa-fecha" value="${s.fecha}"></div>
@@ -2549,7 +2549,7 @@ function itemsBusqueda(){
   const CATS = [...CAT_DIARIO, ...CAT_DIARIO_LEGACY, ...CAT_PERIODICO];
   const out = [];
   const servicio = (s, chofer, abrir) => out.push({
-    clase:'servicio', fecha:s.fecha||'', hora:s.hora||'', titulo:s.cliente || 'Servicio',
+    clase:'servicio', id:s.id, fecha:s.fecha||'', hora:s.hora||'', titulo:s.cliente || 'Servicio',
     detalle:[s.origen, s.destino].filter(Boolean).join(' → '), importe:+s.importe||0, chofer,
     anulado: s.estado === 'anulado', texto:[s.cliente, s.origen, s.destino, s.taxi, s.pago].join(' '), abrir });
   const gasto = (g, chofer, abrir) => out.push({
@@ -2557,7 +2557,7 @@ function itemsBusqueda(){
     detalle:g.nota || '', importe:+g.importe||0, chofer, anulado:false,
     texto:[catLabel(CATS, g.categoria), g.categoria, g.nota].join(' '), abrir });
   state.cierres.forEach(c => {
-    (Array.isArray(c.serviciosArchivados) ? c.serviciosArchivados : []).forEach(s => servicio({ ...s, fecha: s.fecha || c.fecha }, c.chofer, { cierre:c.id }));
+    (Array.isArray(c.serviciosArchivados) ? c.serviciosArchivados : []).forEach(s => servicio({ ...s, fecha: s.fecha || c.fecha }, c.chofer, { cierre:c.id, servicioArchivado:s.id }));
     (Array.isArray(c.gastosArchivados) ? c.gastosArchivados : []).forEach(g => gasto({ ...g, fecha: g.fecha || c.fecha }, c.chofer, { cierre:c.id }));
   });
   state.servicios.forEach(s => servicio(s, s.chofer, { servicio:s.id }));
@@ -2601,6 +2601,7 @@ function resultadosBusquedaHTML(){
         <div class="busq-tit">${BUSQ_ICONO[r.clase] || ''} ${mcEsc(r.titulo)}${r.anulado ? ' <span class="tag anulado">anulado</span>' : ''}</div>
         ${r.detalle ? `<div class="busq-det">${mcEsc(r.detalle)}</div>` : ''}
         ${r.chofer ? `<div class="busq-det">${mcEsc(r.chofer)}</div>` : ''}
+        ${r.clase === 'servicio' && !r.anulado ? `<button type="button" class="btn btn-ghost" style="margin-top:8px; font-size:15px; padding:11px; border-color:var(--amber-dim); color:var(--amber);" onclick="event.stopPropagation(); generarJustificante('${r.id}')">📄 Justificante</button>` : ''}
       </div>`;
     }).join('')}`;
 }
@@ -2650,13 +2651,28 @@ function limpiarBusqueda(){
   window._busqRes = [];
   render();
 }
+/* Si se llegó desde el buscador a un servicio de un cierre pasado, abre directamente su ficha */
+function abrirServicioArchivadoPendiente(){
+  const id = state.pendingServicioArchivadoId;
+  if(!id || state.tab !== 'cierre' || !state.editingCierreId) return;
+  state.pendingServicioArchivadoId = null;
+  state.addingServicioArchivado = false;
+  state.editingServicioArchivadoId = id;
+  render();
+  setTimeout(() => { const f = document.getElementById('sa-form'); if(f) f.scrollIntoView({ behavior:'smooth', block:'start' }); }, 60);
+}
 /* Al tocar un resultado se abre donde está guardado: su cierre, o la pestaña de servicios,
    gastos o mantenimiento si aún no está cerrado. La búsqueda se conserva al volver a Mensual. */
 function abrirResultadoBusqueda(i){
   const r = (window._busqRes || [])[i];
   if(!r) return;
   const a = r.abrir;
-  if(a.cierre){ editCierre(a.cierre); return; }
+  if(a.cierre){
+    state.pendingServicioArchivadoId = a.servicioArchivado || null;
+    editCierre(a.cierre);
+    abrirServicioArchivadoPendiente();
+    return;
+  }
   state.editingCierreId = null; state.editingServicioId = null; state.editingGastoId = null; state.editingMantenimientoId = null;
   if(r.chofer && state.drivers.includes(r.chofer)) state.driver = r.chofer;
   if(a.servicio){ state.editingServicioId = a.servicio; state.tab = 'servicios'; }
@@ -3410,6 +3426,7 @@ function verificarPin(){
         state.tab = 'cierre';
       }
       render();
+      abrirServicioArchivadoPendiente();
     } else {
       state.pinError = true;
       state.pinInput = '';

@@ -169,7 +169,7 @@ input,select{font-family:inherit;}
 .nav-badge.amarillo{background:var(--amber);}
 .nav-badge.rojo{background:var(--coral);}
 
-.toast{position:fixed; bottom:78px; left:50%; transform:translateX(-50%); background:var(--surface-3); border:1px solid var(--hair); color:var(--ink); padding:9px 16px; border-radius:20px; font-size:13px; z-index:50; opacity:0; transition:opacity 0.25s;}
+.toast{position:fixed; bottom:78px; left:50%; transform:translateX(-50%); background:var(--surface-3); border:1px solid var(--hair); color:var(--ink); padding:9px 16px; border-radius:20px; font-size:13px; z-index:400; opacity:0; transition:opacity 0.25s;}
 .toast.show{opacity:1;}
 
 .fab-add{position:sticky; bottom:0;}
@@ -201,6 +201,16 @@ input,select{font-family:inherit;}
 .busq-imp{font-size:18px; font-weight:700;}
 .busq-tit{font-size:16px; margin-top:4px;}
 .busq-det{font-size:14px; color:var(--muted); margin-top:2px;}
+/* ---------- vista previa del justificante ---------- */
+#vista-justif{position:fixed; inset:0; z-index:250; background:rgba(10,12,13,.96); display:flex; flex-direction:column;}
+#vista-justif .vj-cab{padding:calc(14px + env(safe-area-inset-top)) 16px 10px; font-family:'Barlow Condensed',sans-serif; font-weight:700; font-size:21px; letter-spacing:.03em; color:var(--amber); text-align:center;}
+#vista-justif .vj-scroll{flex:1; overflow-y:auto; padding:6px 16px 16px;}
+#vista-justif .vj-papel{max-width:380px; margin:0 auto; background:#fff; border-radius:6px; box-shadow:0 6px 24px rgba(0,0,0,.6);}
+#vista-justif canvas{display:block; width:100%; height:auto; border-radius:6px;}
+#vista-justif .vj-botones{display:flex; gap:8px; padding:12px 12px calc(12px + env(safe-area-inset-bottom)); background:#0F1213; border-top:1px solid var(--hair);}
+#vista-justif .vj-botones button{flex:1; border:none; border-radius:10px; padding:16px 6px; font-size:16px; font-weight:700;}
+#vista-justif .vj-cerrar, #vista-justif .vj-desc{background:transparent; border:1px solid var(--hair) !important; color:var(--ink);}
+#vista-justif .vj-enviar{background:var(--amber); color:#1A1300; flex:1.4 !important;}
 </style>
 </head>
 <body>
@@ -3218,15 +3228,69 @@ async function generarJustificante(servicioId){
   const alto = dibujarJustificante(new jsPDF({ unit:'mm', format:[80, 400] }), s, L);
   const doc = new jsPDF({ unit:'mm', format:[80, Math.max(100, Math.ceil(alto))] });
   dibujarJustificante(doc, s, L);
+  mostrarVistaJustificante(s, L, doc, alto);
+}
+
+/* Dibuja el mismo ticket en un <canvas> para la vista previa (misma función de dibujo que el PDF) */
+class LienzoTicket{
+  constructor(canvas, altoMm){
+    this.k = 10;
+    canvas.width = 80 * this.k;
+    canvas.height = Math.ceil((altoMm + 2) * this.k);
+    this.c = canvas.getContext('2d');
+    this.c.fillStyle = '#fff'; this.c.fillRect(0, 0, canvas.width, canvas.height);
+    this.c.fillStyle = '#111'; this.c.strokeStyle = '#777'; this.c.lineWidth = 2;
+    this.negrita = false; this.tam = 10; this._fuente();
+  }
+  _fuente(){ this.c.font = (this.negrita ? 'bold ' : '') + (this.tam * 0.3528 * this.k).toFixed(1) + 'px Helvetica, Arial, sans-serif'; }
+  setFont(n, estilo){ this.negrita = estilo === 'bold'; this._fuente(); }
+  setFontSize(t){ this.tam = t; this._fuente(); }
+  setDrawColor(){}
+  setLineDashPattern(p){ this.c.setLineDash((p || []).map(x => x * this.k)); }
+  getTextWidth(t){ return this.c.measureText(t).width / this.k; }
+  splitTextToSize(t, ancho){
+    const out = []; let cur = '';
+    String(t).split(' ').forEach(w => { const prueba = cur ? cur + ' ' + w : w; if(cur && this.getTextWidth(prueba) > ancho){ out.push(cur); cur = w; } else cur = prueba; });
+    if(cur) out.push(cur);
+    return out.length ? out : [''];
+  }
+  text(t, x, y, o){ this.c.textAlign = (o && o.align) || 'left'; this.c.fillText(t, x * this.k, y * this.k); }
+  line(x1, y1, x2, y2){ this.c.beginPath(); this.c.moveTo(x1 * this.k, y1 * this.k); this.c.lineTo(x2 * this.k, y2 * this.k); this.c.stroke(); }
+}
+function cerrarVistaJustificante(desdeAtras){
+  const ov = document.getElementById('vista-justif');
+  if(!ov) return;
+  ov.remove();
+  if(!desdeAtras && history.state && history.state.vistaJustif) history.back();
+}
+window.addEventListener('popstate', () => cerrarVistaJustificante(true));
+function mostrarVistaJustificante(s, L, doc, alto){
+  cerrarVistaJustificante(true);
   const nombre = `justificante_${s.justifNum}.pdf`;
   const file = new File([doc.output('blob')], nombre, { type:'application/pdf' });
-  if(navigator.canShare && navigator.canShare({ files:[file] })){
-    try{ await navigator.share({ files:[file], title:'Justificante de taxi', text:`Justificante del servicio del ${fechaDMY(s.fecha)}` }); }
-    catch(e){ /* el usuario canceló */ }
-  } else {
-    doc.save(nombre);
-    showToast('Justificante descargado');
-  }
+  const ov = document.createElement('div');
+  ov.id = 'vista-justif';
+  ov.innerHTML = `<div class="vj-cab">Justificante Nº ${mcEsc(s.justifNum)}</div>
+    <div class="vj-scroll"><div class="vj-papel"><canvas></canvas></div></div>
+    <div class="vj-botones">
+      <button type="button" class="vj-cerrar">Cerrar</button>
+      <button type="button" class="vj-desc">⬇ Descargar</button>
+      <button type="button" class="vj-enviar">📤 Enviar</button>
+    </div>`;
+  document.body.appendChild(ov);
+  try{ dibujarJustificante(new LienzoTicket(ov.querySelector('canvas'), alto), s, L); }catch(e){ console.warn(e); }
+  try{ history.pushState({ vistaJustif: true }, ''); }catch(e){}
+  ov.querySelector('.vj-cerrar').onclick = () => cerrarVistaJustificante(false);
+  ov.querySelector('.vj-desc').onclick = () => { doc.save(nombre); showToast('Justificante descargado'); };
+  ov.querySelector('.vj-enviar').onclick = async () => {
+    if(navigator.canShare && navigator.canShare({ files:[file] })){
+      try{ await navigator.share({ files:[file], title:'Justificante de taxi', text:`Justificante del servicio del ${fechaDMY(s.fecha)}` }); }
+      catch(e){ /* el usuario canceló */ }
+    } else {
+      doc.save(nombre);
+      showToast('Tu móvil no permite enviar directo: se ha descargado');
+    }
+  };
 }
 
 /* ---------- PIN LOCK ---------- */

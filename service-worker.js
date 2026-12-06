@@ -1,4 +1,4 @@
-const CACHE_NAME = "micontable-cache-v15";
+const CACHE_NAME = "micontable-cache-v18";
 const FILES_TO_CACHE = [
   "./",
   "./index.html",
@@ -7,12 +7,19 @@ const FILES_TO_CACHE = [
   "./icon-512.png"
 ];
 
-// Instala y guarda los archivos en caché
+// Instala y guarda los archivos en caché (pidiéndolos de nuevo al servidor, no de la caché del navegador).
+// La versión nueva se queda esperando hasta que el usuario pulse "Actualizar" en el aviso de la app.
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(FILES_TO_CACHE))
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.addAll(FILES_TO_CACHE.map((f) => new Request(f, { cache: "reload" })))
+    )
   );
-  self.skipWaiting();
+});
+
+// El botón "Actualizar" de la app manda este mensaje para activar ya la versión nueva
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.tipo === "ACTUALIZAR") self.skipWaiting();
 });
 
 // Limpia cachés viejas al activar

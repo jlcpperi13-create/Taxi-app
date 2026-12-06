@@ -350,6 +350,8 @@ let state = {
   busq: { texto:'', min:'', max:'', desde:'', hasta:'', tipo:'todo' },
   busqHecha: false,
   busqAbierto: false,
+  licencia: { titular:'', nif:'', numero:'', municipio:'Santiago de Compostela', matricula:'', telefono:'', direccion:'', iva:10, ivaPeaje:21 },
+  justifContador: 0,
 };
 
 const PROTECTED_TABS = ['cierre'];
@@ -446,6 +448,8 @@ async function loadData(){
       if(parsed.pins && typeof parsed.pins === 'object') state.pins = parsed.pins;
       if(parsed.masterPin) state.masterPin = parsed.masterPin;
       if(typeof parsed.editRequiereMaster === 'boolean') state.editRequiereMaster = parsed.editRequiereMaster;
+      if(parsed.licencia && typeof parsed.licencia === 'object') state.licencia = { ...state.licencia, ...parsed.licencia };
+      if(parsed.justifContador) state.justifContador = +parsed.justifContador || 0;
     }
   }catch(e){ /* keep defaults */ }
   if(!state.drivers.includes(state.driver)) state.driver = state.drivers[0];
@@ -479,7 +483,7 @@ async function saveMantenimientos(){
   catch(e){ showToast('No se pudo guardar (memoria del navegador llena o bloqueada).'); }
 }
 async function saveConfig(){
-  try{ lsSet('config-data', JSON.stringify({ drivers: state.drivers, driver: state.driver, pctEmpresa: state.pctEmpresa, pctEmpresaPorChofer: state.pctEmpresaPorChofer, tiposMantenimiento: state.tiposMantenimiento, lastTaxi: state.lastTaxi, pins: state.pins, masterPin: state.masterPin, editRequiereMaster: state.editRequiereMaster })); }
+  try{ lsSet('config-data', JSON.stringify({ drivers: state.drivers, driver: state.driver, pctEmpresa: state.pctEmpresa, pctEmpresaPorChofer: state.pctEmpresaPorChofer, tiposMantenimiento: state.tiposMantenimiento, lastTaxi: state.lastTaxi, pins: state.pins, masterPin: state.masterPin, editRequiereMaster: state.editRequiereMaster, licencia: state.licencia, justifContador: state.justifContador })); }
   catch(e){ showToast('No se pudo guardar (memoria del navegador llena o bloqueada).'); }
 }
 
@@ -1329,6 +1333,7 @@ function servicioArchivadoFormHTML(cierre){
       <button class="btn btn-primary" onclick="saveServicioArchivado('${cierre.id}','${s.id}')">Guardar cambios</button>
     </div>
     <button class="btn btn-ghost" style="margin-top:8px;" onclick="state.editingServicioArchivadoId=null; render();">Cancelar</button>
+    <button class="btn btn-primary" style="margin-top:10px; font-size:16px; padding:14px;" onclick="generarJustificante('${s.id}')">📄 Justificante PDF</button>
   </div>`;
 }
 
@@ -2079,6 +2084,7 @@ function renderServiciosTab(c){
       </div>
       ${editing ? `<div class="btn-row"><button class="btn btn-danger" onclick="deleteServicioConfirm('${editing.id}')">Eliminar</button></div>` : ''}
       ${editing ? `<button class="btn btn-ghost" style="margin-top:8px;" onclick="state.editingServicioId=null; render();">Cancelar</button>` : ''}
+      ${editing ? `<button class="btn btn-primary" style="margin-top:10px; font-size:16px; padding:14px;" onclick="generarJustificante('${editing.id}')">📄 Justificante PDF</button>` : ''}
       <div class="field" style="margin-top:14px;"><label>Propina / redondeo cobrado de más (€)</label><input type="number" step="0.01" id="s-propina" value="${s.propina || ''}" placeholder="0.00"></div>
       <details class="notice-toggle" style="margin-top:-2px;"><summary>Info</summary><div class="notice">Solo aplica si se pagó con tarjeta o transferencia y el cobro fue superior al importe del servicio. Va 100% para el chofer y no se reparte con la empresa.</div></details>
       <div class="field"><label>Estado</label>
@@ -3088,6 +3094,141 @@ async function compartirPDFAnual(year){
   }
 }
 
+/* ---------- JUSTIFICANTE PDF DE UN SERVICIO (formato ticket) ---------- */
+function saveLicencia(){
+  const v = id => (document.getElementById(id) || {}).value || '';
+  const iva = parseFloat(String(v('lic-iva')).replace(',', '.'));
+  const ivaPeaje = parseFloat(String(v('lic-iva-peaje')).replace(',', '.'));
+  state.licencia = {
+    titular: v('lic-titular').trim(), nif: v('lic-nif').trim().toUpperCase(), numero: v('lic-numero').trim(),
+    municipio: v('lic-municipio').trim(), matricula: v('lic-matricula').trim().toUpperCase(),
+    telefono: v('lic-telefono').trim(), direccion: v('lic-direccion').trim(),
+    iva: isNaN(iva) ? 10 : iva,
+    ivaPeaje: isNaN(ivaPeaje) ? 21 : ivaPeaje,
+  };
+  saveConfig();
+  showToast('Datos de la licencia guardados');
+  render();
+}
+function localizarServicio(id){
+  const vivo = state.servicios.find(x => x.id === id);
+  if(vivo) return { s: vivo, guardar: saveServicios };
+  for(const c of state.cierres){
+    const s = (Array.isArray(c.serviciosArchivados) ? c.serviciosArchivados : []).find(x => x.id === id);
+    if(s) return { s, guardar: saveCierres };
+  }
+  return null;
+}
+const PAGO_TEXTO = { efectivo:'Efectivo', tarjeta:'Tarjeta', tpv:'Tarjeta', transf:'Transferencia', abonado:'Abonado' };
+function fechaDMY(iso){ return iso ? iso.split('-').reverse().join('/') : ''; }
+function pdfTxt(t){ return String(t == null ? '' : t).replace(/→/g, '-').replace(/[^\x20-\x7E -ÿ€]/g, ''); }
+function dibujarJustificante(doc, s, L){
+  const W = 80, M = 6;
+  let y = 9;
+  const fuente = (size, bold) => { doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(size); };
+  const centro = (t, size, bold) => { fuente(size, bold); doc.splitTextToSize(pdfTxt(t), W - 2*M).forEach(l => { doc.text(l, W/2, y, { align:'center' }); y += size * 0.42 + 1.2; }); };
+  const fila = (a, b, size, bold) => { size = size || 9; fuente(size, bold); doc.text(pdfTxt(a), M, y); doc.text(pdfTxt(b), W - M, y, { align:'right' }); y += size * 0.42 + 1.8; };
+  const parrafo = (etq, t) => {
+    fuente(9, true); doc.text(pdfTxt(etq), M, y);
+    const ancho = doc.getTextWidth(pdfTxt(etq) + ' ');
+    fuente(9, false);
+    const lineas = doc.splitTextToSize(pdfTxt(t), W - 2*M - ancho);
+    lineas.forEach((l, i) => { doc.text(l, M + ancho, y); y += 9 * 0.42 + 1.4; });
+    y += 0.4;
+  };
+  const linea = () => { y += 0.5; doc.setLineDashPattern([1, 1], 0); doc.setDrawColor(120); doc.line(M, y, W - M, y); doc.setLineDashPattern([], 0); y += 4.5; };
+
+  centro('TAXI', 15, true);
+  centro(L.titular, 10.5, true);
+  centro('NIF: ' + L.nif, 9);
+  centro('Licencia nº ' + L.numero + (L.municipio ? ' · ' + L.municipio : ''), 9);
+  if(L.matricula) centro('Matrícula: ' + L.matricula, 9);
+  if(L.direccion) centro(L.direccion, 8.5);
+  if(L.telefono) centro('Tel. ' + L.telefono, 8.5);
+  linea();
+  centro('JUSTIFICANTE DE SERVICIO', 10.5, true);
+  centro('Nº ' + s.justifNum, 9.5);
+  y += 1;
+  fila('Fecha: ' + fechaDMY(s.fecha), s.hora ? 'Hora: ' + s.hora : '', 9.5);
+  if(s.origen) parrafo('Origen:', s.origen);
+  if(s.destino) parrafo('Destino:', s.destino);
+  if(s.cliente) parrafo('Cliente:', s.cliente);
+  fila('Forma de pago', PAGO_TEXTO[s.pago] || s.pago || 'Efectivo', 9);
+  linea();
+
+  const carrera = round2(+s.importe || 0);
+  const peaje = round2(+s.autopistaIncluida || 0);
+  const propina = round2(+s.propina || 0);
+  const totalServicio = round2(carrera + peaje);
+  const pctDe = (v, def) => (v === '' || v == null || isNaN(+v)) ? def : +v;
+  const ivaPct = pctDe(L.iva, 10), ivaPeajePct = pctDe(L.ivaPeaje, 21);
+  // Cada concepto con su tipo de IVA: carrera (10 %) y peaje (21 %)
+  const base = round2(carrera / (1 + ivaPct / 100));
+  const cuota = round2(carrera - base);
+  const basePeaje = round2(peaje / (1 + ivaPeajePct / 100));
+  const cuotaPeaje = round2(peaje - basePeaje);
+  const pct = n => String(n).replace('.', ',');
+
+  if(+s.descuentoPct && s.precioBase != null){
+    fila('Precio carrera', '€' + fmt(+s.precioBase), 9);
+    fila('Descuento ' + pct(+s.descuentoPct) + '%', '-€' + fmt(round2(+s.precioBase - carrera)), 9);
+  }
+  fila('Carrera', '€' + fmt(carrera), 9.5);
+  if(peaje) fila('Peaje / autopista', '€' + fmt(peaje), 9.5);
+  y += 1;
+  if(peaje){
+    fila('Base imponible carrera', '€' + fmt(base), 9);
+    fila('IVA ' + pct(ivaPct) + '% carrera', '€' + fmt(cuota), 9);
+    fila('Base imponible peaje', '€' + fmt(basePeaje), 9);
+    fila('IVA ' + pct(ivaPeajePct) + '% peaje', '€' + fmt(cuotaPeaje), 9);
+  } else {
+    fila('Base imponible', '€' + fmt(base), 9);
+    fila('IVA ' + pct(ivaPct) + '%', '€' + fmt(cuota), 9);
+  }
+  y += 1.5;
+  fila('TOTAL', '€' + fmt(totalServicio), 14, true);
+  if(propina){
+    fila('Propina (no sujeta a IVA)', '€' + fmt(propina), 9);
+    fila('Total cobrado', '€' + fmt(round2(totalServicio + propina)), 10, true);
+  }
+  linea();
+  centro('IVA incluido', 8.5);
+  centro('Gracias por su confianza', 8.5);
+  return y + 4;
+}
+async function generarJustificante(servicioId){
+  const loc = localizarServicio(servicioId);
+  if(!loc){ showToast('Guarda primero el servicio'); return; }
+  const s = loc.s;
+  if(s.estado === 'anulado'){ showToast('Ese servicio está anulado'); return; }
+  const L = state.licencia || {};
+  if(!L.titular || !L.nif || !L.numero){
+    showToast('Primero rellena los datos de la licencia en Ajustes');
+    setTab('ajustes');
+    return;
+  }
+  try{ await cargarJsPDF(); }catch(e){ showToast(e.message); return; }
+  if(!s.justifNum){
+    state.justifContador = (+state.justifContador || 0) + 1;
+    s.justifNum = (s.fecha || todayISO()).slice(0, 4) + '-' + String(state.justifContador).padStart(4, '0');
+    await saveConfig();
+    await loc.guardar();
+  }
+  const { jsPDF } = window.jspdf;
+  const alto = dibujarJustificante(new jsPDF({ unit:'mm', format:[80, 400] }), s, L);
+  const doc = new jsPDF({ unit:'mm', format:[80, Math.max(100, Math.ceil(alto))] });
+  dibujarJustificante(doc, s, L);
+  const nombre = `justificante_${s.justifNum}.pdf`;
+  const file = new File([doc.output('blob')], nombre, { type:'application/pdf' });
+  if(navigator.canShare && navigator.canShare({ files:[file] })){
+    try{ await navigator.share({ files:[file], title:'Justificante de taxi', text:`Justificante del servicio del ${fechaDMY(s.fecha)}` }); }
+    catch(e){ /* el usuario canceló */ }
+  } else {
+    doc.save(nombre);
+    showToast('Justificante descargado');
+  }
+}
+
 /* ---------- PIN LOCK ---------- */
 function renderPinLockTab(c){
   const esMaster = state.pinMode === 'master';
@@ -3262,6 +3403,30 @@ function renderAjustesTab(c){
     </div>
 
     <div class="card">
+      <div class="subhead">Datos de la licencia (para justificantes)</div>
+      <div style="font-size:13px; color:var(--muted); margin-bottom:10px;">Salen en la cabecera de cada justificante PDF. Se rellenan una sola vez.</div>
+      <div class="field"><label>Titular de la licencia (nombre o empresa)</label><input type="text" id="lic-titular" value="${mcEsc(state.licencia.titular)}" placeholder="Nombre y apellidos o razón social"></div>
+      <div class="row2 field">
+        <div><label>NIF / CIF</label><input type="text" id="lic-nif" value="${mcEsc(state.licencia.nif)}" placeholder="12345678Z"></div>
+        <div><label>Nº de licencia</label><input type="text" id="lic-numero" value="${mcEsc(state.licencia.numero)}" placeholder="75"></div>
+      </div>
+      <div class="row2 field">
+        <div><label>Municipio</label><input type="text" id="lic-municipio" value="${mcEsc(state.licencia.municipio)}"></div>
+        <div><label>Matrícula</label><input type="text" id="lic-matricula" value="${mcEsc(state.licencia.matricula)}" placeholder="0000 XXX"></div>
+      </div>
+      <div class="row2 field">
+        <div><label>Teléfono (opcional)</label><input type="tel" id="lic-telefono" value="${mcEsc(state.licencia.telefono)}"></div>
+        <div></div>
+      </div>
+      <div class="row2 field">
+        <div><label>IVA carrera (%)</label><input type="number" step="0.01" id="lic-iva" value="${mcEsc(state.licencia.iva)}"></div>
+        <div><label>IVA peaje (%)</label><input type="number" step="0.01" id="lic-iva-peaje" value="${mcEsc(state.licencia.ivaPeaje == null ? 21 : state.licencia.ivaPeaje)}"></div>
+      </div>
+      <div class="field"><label>Dirección (opcional)</label><input type="text" id="lic-direccion" value="${mcEsc(state.licencia.direccion)}"></div>
+      <button class="btn btn-ghost" onclick="saveLicencia()">Guardar datos de la licencia</button>
+    </div>
+
+    <div class="card">
       <div class="subhead">PIN maestro de Ajustes</div>
       <div style="font-size:13px; color:var(--muted); margin-bottom:10px;">${tieneMasterPin() ? 'Ajustes, Cierre mensual y Cierre anual están protegidos. Solo quien conozca este PIN puede entrar a verlos, generar el cierre único del mes/año, o cambiar los PIN de los choferes.' : 'Pon un PIN para proteger Ajustes, Cierre mensual y Cierre anual, y que nadie más pueda generar el cierre combinado ni cambiar los PIN de los choferes.'}</div>
       <div class="field"><label>PIN de Ajustes</label><input type="tel" inputmode="numeric" maxlength="6" id="a-master-pin" value="${state.masterPin||''}" placeholder="Sin PIN"></div>
@@ -3324,6 +3489,8 @@ function buildBackupPayload(){
     pins: state.pins,
     masterPin: state.masterPin,
     editRequiereMaster: state.editRequiereMaster,
+    licencia: state.licencia,
+    justifContador: state.justifContador,
     cierres: state.cierres,
     servicios: state.servicios,
     gastos: state.gastos,
@@ -3342,6 +3509,8 @@ async function applyBackupPayload(payload){
   if(payload.pins && typeof payload.pins === 'object') state.pins = payload.pins;
   if(payload.masterPin) state.masterPin = payload.masterPin;
   if(typeof payload.editRequiereMaster === 'boolean') state.editRequiereMaster = payload.editRequiereMaster;
+  if(payload.licencia && typeof payload.licencia === 'object') state.licencia = { ...state.licencia, ...payload.licencia };
+  if(payload.justifContador) state.justifContador = Math.max(+state.justifContador || 0, +payload.justifContador || 0);
   if(!state.drivers.includes(state.driver)) state.driver = state.drivers[0];
   await saveCierres(); await saveServicios(); await saveGastos(); await saveMantenimientos(); await saveConfig();
   render();
@@ -3547,10 +3716,58 @@ try{
 }catch(e){ /* almacenamiento no disponible: se espera a Firebase con normalidad */ }
 </script>
 </body>
+<style>
+/* ---------- aviso de versión nueva ---------- */
+#aviso-actualizacion{position:fixed; left:10px; right:10px; top:calc(10px + env(safe-area-inset-top)); z-index:300; max-width:500px; margin:0 auto;
+  background:#2E3437; border:2px solid var(--amber); border-radius:14px; padding:14px; box-shadow:0 8px 24px rgba(0,0,0,.55);}
+#aviso-actualizacion .aa-txt{font-size:17px; font-weight:700; color:var(--ink); margin-bottom:12px; text-align:center;}
+#aviso-actualizacion .aa-btns{display:flex; gap:10px;}
+#aviso-actualizacion button{flex:1; border-radius:10px; padding:13px; font-size:16px; font-weight:700; border:none;}
+#aviso-actualizacion .aa-luego{background:transparent; border:1px solid var(--hair); color:var(--ink);}
+#aviso-actualizacion .aa-ok{background:var(--amber); color:#1A1300;}
+</style>
 <script>
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('service-worker.js');
-}
+/* ---------- actualizaciones: aviso + botón "Actualizar" ----------
+   Cuando se sube a GitHub un service-worker.js con otro número de versión, el móvil descarga
+   la versión nueva por detrás y aquí se muestra el aviso. Al pulsar "Actualizar" se activa
+   y la app se recarga ya con los cambios. */
+(function(){
+  if(!('serviceWorker' in navigator)) return;
+  let recargando = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if(recargando) return;
+    recargando = true;
+    location.reload();
+  });
+  function mostrarAviso(worker){
+    if(!worker || document.getElementById('aviso-actualizacion')) return;
+    const d = document.createElement('div');
+    d.id = 'aviso-actualizacion';
+    d.innerHTML = '<div class="aa-txt">🔄 Hay una versión nueva de MiContable</div>' +
+      '<div class="aa-btns"><button type="button" class="aa-luego">Luego</button><button type="button" class="aa-ok">Actualizar</button></div>';
+    document.body.appendChild(d);
+    d.querySelector('.aa-luego').onclick = () => d.remove();
+    d.querySelector('.aa-ok').onclick = function(){
+      this.textContent = 'Actualizando…';
+      this.disabled = true;
+      worker.postMessage({ tipo: 'ACTUALIZAR' });
+      setTimeout(() => { if(!recargando){ recargando = true; location.reload(); } }, 5000);
+    };
+  }
+  navigator.serviceWorker.register('service-worker.js').then(reg => {
+    if(reg.waiting && navigator.serviceWorker.controller) mostrarAviso(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const w = reg.installing;
+      if(!w) return;
+      w.addEventListener('statechange', () => {
+        if(w.state === 'installed' && navigator.serviceWorker.controller) mostrarAviso(w);
+      });
+    });
+    const comprobar = () => reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') comprobar(); });
+    setInterval(comprobar, 30 * 60 * 1000);
+  }).catch(() => {});
+})();
 </script>
 
 <script type="module">

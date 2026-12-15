@@ -1251,7 +1251,7 @@ function cierreRowHTML(d){
       <div class="entry-date">${dt.toLocaleDateString('es-ES',{day:'2-digit', month:'short'})}</div>
       <div class="entry-amount">€${fmt(calc.facturado)}</div>
     </div>
-    <div class="entry-meta">${d.chofer || '—'}${d.horaCierre ? ' · ' + d.horaCierre : ''} · efectivo €${fmt(calc.efectivo)} · gastos €${fmt(calc.totalGastos)}${nServ ? ` · ${nServ} servicio${nServ===1?'':'s'} archivado${nServ===1?'':'s'}` : ''}</div>
+    <div class="entry-meta">${d.chofer || '—'}${d.horaCierre ? ' · ' + d.horaCierre : ''} · efectivo €${fmt(calc.efectivo)} · gastos €${fmt(calc.totalGastos)}${calc.kmJornada ? ` · <b style="color:var(--amber);">€${fmt(calc.eurosPorKm)}/km</b>` : ''}${nServ ? ` · ${nServ} servicio${nServ===1?'':'s'} archivado${nServ===1?'':'s'}` : ''}</div>
   </div>`;
 }
 
@@ -2424,6 +2424,14 @@ async function deleteMantenimientoConfirm(id){
   render();
 }
 
+/* Media por turno (cada cierre = un turno) y €/km del periodo (solo turnos con km anotados) */
+function mediasTurno(t){
+  return {
+    media: t.turnos ? round2(t.facturado / t.turnos) : 0,
+    eurosKm: t.km > 0 ? round2((t.facturadoConKm || 0) / t.km) : 0,
+  };
+}
+
 /* ---------- MENSUAL TAB ---------- */
 function shiftMonth(key, delta){
   const [y,m] = key.split('-').map(Number);
@@ -2460,10 +2468,12 @@ function renderMensualTab(c){
     acc.chofer += calc.importeChofer;
     acc.propinas += calc.propinasTotal;
     acc.km += calc.kmJornada;
+    if(calc.kmJornada > 0) acc.facturadoConKm += calc.facturado;
     fechasUnicas.add(d.fecha);
     return acc;
-  }, { facturado:0, efectivo:0, efectivoEmpresa:0, cardServicios:0, gastosVar:0, autopista:0, gasolina:0, gastosTarjeta:0, otrosGastos:0, autopistaEfectivo:0, autopistaTarjeta:0, empresa:0, chofer:0, propinas:0, km:0, dias:0 });
+  }, { facturado:0, efectivo:0, efectivoEmpresa:0, cardServicios:0, gastosVar:0, autopista:0, gasolina:0, gastosTarjeta:0, otrosGastos:0, autopistaEfectivo:0, autopistaTarjeta:0, empresa:0, chofer:0, propinas:0, km:0, dias:0, facturadoConKm:0 });
   totals.dias = fechasUnicas.size;
+  totals.turnos = cierresMes.length;
 
   const serviciosTotal = serviciosMes.length;
   const gastosFijosTotal = gastosFijosMes.reduce((s,g)=> s + (+g.importe||0), 0);
@@ -2540,6 +2550,14 @@ function renderMensualTab(c){
       <div class="row2">
         <div class="meter-cell"><div class="label">Días trabajados</div><div class="value mono" style="font-size:14px;">${totals.dias}</div></div>
         <div class="meter-cell"><div class="label">Km recorridos</div><div class="value mono" style="font-size:14px;">${fmt(totals.km)}</div></div>
+      </div>
+      <div class="row2" style="margin-top:10px;">
+        <div class="meter-cell"><div class="label">Turnos</div><div class="value mono" style="font-size:18px;">${totals.turnos}</div></div>
+        <div class="meter-cell teal"><div class="label">Media por turno</div><div class="value mono" style="font-size:18px;">€${fmt(mediasTurno(totals).media)}</div></div>
+      </div>
+      <div class="meter-cell teal" style="margin-top:10px;">
+        <div class="label">€/km del mes</div>
+        <div class="value mono" style="font-size:18px;">€${fmt(mediasTurno(totals).eurosKm)}</div>
       </div>
     </div>
 
@@ -2967,6 +2985,11 @@ function seccionesDesdeTotales(totals, extra){
     { heading:'Actividad', color:[70,90,150], rows:[
       ['Días trabajados', `${totals.dias}`],
       ['Km recorridos', `${fmt(totals.km)}`],
+      ...(totals.turnos != null ? [
+        ['Turnos', `${totals.turnos}`],
+        ['Media por turno', `€${fmt(mediasTurno(totals).media)}`],
+        ['€/km', `€${fmt(mediasTurno(totals).eurosKm)}`],
+      ] : []),
     ]},
   ];
 }
@@ -2992,10 +3015,12 @@ function totalesRango(desde, hasta, chofer){
     acc.chofer += calc.importeChofer;
     acc.propinas += calc.propinasTotal;
     acc.km += calc.kmJornada;
+    if(calc.kmJornada > 0) acc.facturadoConKm += calc.facturado;
     fechasUnicas.add(d.fecha);
     return acc;
-  }, { facturado:0, efectivo:0, efectivoEmpresa:0, cardServicios:0, gastosVar:0, autopista:0, gasolina:0, gastosTarjeta:0, otrosGastos:0, autopistaEfectivo:0, autopistaTarjeta:0, empresa:0, chofer:0, propinas:0, km:0, dias:0 });
+  }, { facturado:0, efectivo:0, efectivoEmpresa:0, cardServicios:0, gastosVar:0, autopista:0, gasolina:0, gastosTarjeta:0, otrosGastos:0, autopistaEfectivo:0, autopistaTarjeta:0, empresa:0, chofer:0, propinas:0, km:0, dias:0, facturadoConKm:0 });
   totals.dias = fechasUnicas.size;
+  totals.turnos = cierresRango.length;
   return { totals, cierres: cierresRango, servicios: serviciosRango.length };
 }
 
@@ -3036,10 +3061,12 @@ function totalesMes(mes){
     acc.chofer += calc.importeChofer;
     acc.propinas += calc.propinasTotal;
     acc.km += calc.kmJornada;
+    if(calc.kmJornada > 0) acc.facturadoConKm += calc.facturado;
     fechasUnicas.add(d.fecha);
     return acc;
-  }, { facturado:0, efectivo:0, efectivoEmpresa:0, cardServicios:0, gastosVar:0, autopista:0, gasolina:0, gastosTarjeta:0, otrosGastos:0, autopistaEfectivo:0, autopistaTarjeta:0, empresa:0, chofer:0, propinas:0, km:0, dias:0 });
+  }, { facturado:0, efectivo:0, efectivoEmpresa:0, cardServicios:0, gastosVar:0, autopista:0, gasolina:0, gastosTarjeta:0, otrosGastos:0, autopistaEfectivo:0, autopistaTarjeta:0, empresa:0, chofer:0, propinas:0, km:0, dias:0, facturadoConKm:0 });
   totals.dias = fechasUnicas.size;
+  totals.turnos = cierresMes.length;
   const serviciosTotal = serviciosMes.length;
   const gastosFijosTotal = gastosFijosMes.reduce((s,g)=> s + (+g.importe||0), 0);
   return { totals, extra: { servicios: serviciosTotal, gastosFijos: gastosFijosTotal, transf: transfInfo(serviciosMes) } };

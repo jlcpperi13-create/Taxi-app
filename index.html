@@ -185,6 +185,10 @@ input,select{font-family:inherit;}
 .notice-toggle .notice{margin:6px 0 0 0;}
 .subhead{font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:0.05em; margin-bottom:10px; font-weight:600;}
 .loading{text-align:center; padding:30px; color:var(--muted); font-size:13px;}
+.tag.tag-nota{color:#FF7AB6; border-color:#FF7AB6; font-weight:700; font-size:12px;}
+.nota-punto{display:inline-block; width:11px; height:11px; border-radius:50%; background:#FF7AB6; box-shadow:0 0 6px rgba(255,122,182,.7); margin-right:6px; vertical-align:middle;}
+.con-nota .entry-date{color:#FF9CC8;}
+.nota-campo{min-height:70px; resize:vertical; width:100%; padding:10px 11px; border-radius:8px; font-size:15px; font-family:inherit;}
 /* ---------- buscador (pestaña Mensual) ---------- */
 .busq{padding:0;}
 .busq > summary{list-style:none; cursor:pointer; padding:16px; font-size:19px; font-weight:700; color:var(--amber); display:flex; align-items:center; justify-content:space-between;}
@@ -1269,6 +1273,12 @@ function transfCeldaHTML(ti){
 function ordenarPorHora(lista){
   return [...lista].sort((a,b)=> (a.fecha||'').localeCompare(b.fecha||'') || (a.hora||'99:99').localeCompare(b.hora||'99:99'));
 }
+/* Nota del servicio: punto rosa + etiqueta en las listas para saber que tiene anotación */
+function notaPuntoHTML(s){ return s && s.nota ? '<span class="nota-punto"></span>' : ''; }
+function notaTagHTML(s){ return s && s.nota ? '<span class="tag tag-nota">📝 Nota</span>' : ''; }
+function notaCampoHTML(id, valor){
+  return `<div class="field"><label>Nota (anotaciones especiales)</label><textarea id="${id}" class="nota-campo" placeholder="Ej. cliente olvidó paraguas, pidió factura, recoger a la vuelta…">${mcEsc(valor || '')}</textarea></div>`;
+}
 /* Color de cada servicio en las listas según cómo se cobró */
 function clasePago(p){ return p === 'transf' ? 'pago-transf' : p === 'abonado' ? 'pago-abonado' : (p && p !== 'efectivo') ? 'pago-no-efectivo' : ''; }
 function etiquetaPago(p){
@@ -1280,9 +1290,9 @@ function etiquetaPago(p){
 function archivedServicioRowHTML(s, cierreId){
   const dt = new Date(s.fecha + 'T00:00:00');
   const propina = +s.propina || 0;
-  return `<div class="entry ${clasePago(s.pago)}" onclick="editServicioArchivado('${cierreId}','${s.id}')" style="cursor:pointer;">
+  return `<div class="entry ${clasePago(s.pago)} ${s.nota ? 'con-nota' : ''}" onclick="editServicioArchivado('${cierreId}','${s.id}')" style="cursor:pointer;">
     <div class="entry-top">
-      <div class="entry-date">${s.cliente || 'Sin cliente'} <span style="color:var(--muted); font-weight:400; font-size:12px;">· ${dt.toLocaleDateString('es-ES',{day:'2-digit',month:'short'})}${s.hora ? ' · ' + s.hora : ''}</span></div>
+      <div class="entry-date">${notaPuntoHTML(s)}${s.cliente || 'Sin cliente'} <span style="color:var(--muted); font-weight:400; font-size:12px;">· ${dt.toLocaleDateString('es-ES',{day:'2-digit',month:'short'})}${s.hora ? ' · ' + s.hora : ''}</span></div>
       <div class="entry-amount">€${fmt(+s.importe||0)}${propina ? ` <span style="color:var(--teal);">+€${fmt(propina)}</span>` : ''}</div>
     </div>
     <div class="entry-meta">${[s.origen,s.destino].filter(Boolean).join(' → ') || 'Sin ruta'} ${s.taxi ? '· taxi '+s.taxi : ''}</div>
@@ -1293,6 +1303,7 @@ function archivedServicioRowHTML(s, cierreId){
       ${s.autopistaIncluida ? `<span class="tag">+autopista €${fmt(s.autopistaIncluida)}</span>` : ''}
       ${propina ? `<span class="tag pag">propina €${fmt(propina)}</span>` : ''}
       ${reciboTagHTML(s)}
+      ${notaTagHTML(s)}
     </div>
   </div>`;
 }
@@ -1338,6 +1349,7 @@ function servicioArchivadoFormHTML(cierre){
       </div>
     </div>
     ${reciboCampoHTML('sa-recibo', s, false)}
+    ${notaCampoHTML('sa-nota', s.nota)}
     <div class="row2 field">
       <div><label>Autopista incluida (€)</label><input type="number" step="0.01" id="sa-autopista-incluida" value="${s.autopistaIncluida || ''}" placeholder="0.00"></div>
       <div><label>Propina (€)</label><input type="number" step="0.01" id="sa-propina" value="${s.propina || ''}" placeholder="0.00"></div>
@@ -1390,6 +1402,7 @@ function nuevoServicioArchivadoFormHTML(cierre){
       </div>
     </div>
     ${reciboCampoHTML('na-recibo', null, true)}
+    ${notaCampoHTML('na-nota', '')}
     <div class="row2 field">
       <div><label>Autopista incluida (€)</label><input type="number" step="0.01" id="na-autopista-incluida" placeholder="0.00"></div>
       <div><label>Propina (€)</label><input type="number" step="0.01" id="na-propina" placeholder="0.00"></div>
@@ -1433,6 +1446,7 @@ async function addServicioArchivado(cierreId){
     propina: propinaVal ? round2(propinaVal) : '',
     estado,
     taxi,
+    nota: ((document.getElementById('na-nota') || {}).value || '').trim(),
     chofer: cierre.chofer,
     añadidoDespues: true,
   };
@@ -1498,6 +1512,7 @@ async function saveServicioArchivado(cierreId, servicioId){
     propina: propinaVal ? round2(propinaVal) : '',
     estado: nuevoEstado,
     taxi: document.getElementById('sa-taxi').value.trim(),
+    nota: ((document.getElementById('sa-nota') || {}).value || '').trim(),
   };
   const sGuardado = cierre.serviciosArchivados[idx];
   if(reciboTmp.justifNum) sGuardado.justifNum = reciboTmp.justifNum; else delete sGuardado.justifNum;
@@ -2055,7 +2070,7 @@ function renderServiciosTab(c){
   const editing = state.editingServicioId ? state.servicios.find(x=>x.id===state.editingServicioId) : null;
   const s = editing
     ? { ...editing, importe: (editing.precioBase != null ? editing.precioBase : editing.importe), descuentoPct: editing.descuentoPct || '' }
-    : { fecha: state.workDate || todayISO(), hora: horaActualHHMM(), taxi: state.lastTaxi || '', cliente:'', origen:'', destino:'', importe:'', pago:'efectivo', estado:'pag', descuentoPct:'' };
+    : { fecha: state.workDate || todayISO(), hora: horaActualHHMM(), taxi: state.lastTaxi || '', cliente:'', origen:'', destino:'', importe:'', pago:'efectivo', estado:'pag', descuentoPct:'', nota:'' };
 
   c.innerHTML = `
     <div class="section-title">${editing ? 'Editar servicio' : 'Nuevo servicio'}<span class="sub">${propios.length} registrados</span></div>
@@ -2115,6 +2130,7 @@ function renderServiciosTab(c){
       <div class="field" style="margin-top:14px;"><label>Propina / redondeo cobrado de más (€)</label><input type="number" step="0.01" id="s-propina" value="${s.propina || ''}" placeholder="0.00"></div>
       <details class="notice-toggle" style="margin-top:-2px;"><summary>Info</summary><div class="notice">Solo aplica si se pagó con tarjeta o transferencia y el cobro fue superior al importe del servicio. Va 100% para el chofer y no se reparte con la empresa.</div></details>
       ${reciboCampoHTML('s-recibo', editing, !editing)}
+      ${notaCampoHTML('s-nota', s.nota)}
       <div class="field"><label>Estado</label>
         <select id="s-estado">
           <option value="pag" ${s.estado==='pag'?'selected':''}>Pagado</option>
@@ -2142,9 +2158,9 @@ function renderServiciosTab(c){
 function servicioRowHTML(s){
   const dt = new Date(s.fecha + 'T00:00:00');
   const propina = +s.propina || 0;
-  return `<div class="entry ${clasePago(s.pago)}" onclick="editServicio('${s.id}')" style="cursor:pointer;">
+  return `<div class="entry ${clasePago(s.pago)} ${s.nota ? 'con-nota' : ''}" onclick="editServicio('${s.id}')" style="cursor:pointer;">
     <div class="entry-top">
-      <div class="entry-date">${s.cliente || 'Sin cliente'} <span style="color:var(--muted); font-weight:400; font-size:12px;">· ${dt.toLocaleDateString('es-ES',{day:'2-digit',month:'short'})}${s.hora ? ' · ' + s.hora : ''}</span></div>
+      <div class="entry-date">${notaPuntoHTML(s)}${s.cliente || 'Sin cliente'} <span style="color:var(--muted); font-weight:400; font-size:12px;">· ${dt.toLocaleDateString('es-ES',{day:'2-digit',month:'short'})}${s.hora ? ' · ' + s.hora : ''}</span></div>
       <div class="entry-amount">€${fmt(+s.importe||0)}${propina ? ` <span style="color:var(--teal);">+€${fmt(propina)}</span>` : ''}</div>
     </div>
     <div class="entry-meta">${[s.origen,s.destino].filter(Boolean).join(' → ') || 'Sin ruta'} ${s.taxi ? '· taxi '+s.taxi : ''}</div>
@@ -2155,6 +2171,7 @@ function servicioRowHTML(s){
       ${s.autopistaIncluida ? `<span class="tag">+autopista €${fmt(s.autopistaIncluida)}</span>` : ''}
       ${propina ? `<span class="tag pag">propina €${fmt(propina)}</span>` : ''}
       ${reciboTagHTML(s)}
+      ${notaTagHTML(s)}
     </div>
   </div>`;
 }
@@ -2209,6 +2226,7 @@ async function saveServicio(id){
     propina: propinaVal ? round2(propinaVal) : '',
     estado: document.getElementById('s-estado').value,
     taxi: document.getElementById('s-taxi').value.trim(),
+    nota: ((document.getElementById('s-nota') || {}).value || '').trim(),
     chofer: state.driver,
   };
   const prevNumS = id ? ((state.servicios.find(x=>x.id===id) || {}).justifNum || null) : null;
@@ -2593,7 +2611,7 @@ function itemsBusqueda(){
   const servicio = (s, chofer, abrir) => out.push({
     clase:'servicio', id:s.id, fecha:s.fecha||'', hora:s.hora||'', titulo:s.cliente || 'Servicio',
     detalle:[s.origen, s.destino].filter(Boolean).join(' → '), importe:+s.importe||0, chofer,
-    anulado: s.estado === 'anulado', recibo: s.justifNum || '', texto:[s.cliente, s.origen, s.destino, s.taxi, s.pago, s.justifNum].join(' '), abrir });
+    anulado: s.estado === 'anulado', recibo: s.justifNum || '', texto:[s.cliente, s.origen, s.destino, s.taxi, s.pago, s.justifNum, s.nota].join(' '), abrir });
   const gasto = (g, chofer, abrir) => out.push({
     clase:'gasto', fecha:g.fecha||'', hora:'', titulo:catLabel(CATS, g.categoria) + (g.tipo === 'periodico' ? ' (fijo)' : ''),
     detalle:g.nota || '', importe:+g.importe||0, chofer, anulado:false,
@@ -2966,7 +2984,7 @@ function seccionesDesdeTotales(totals, extra){
     ]},
     { heading:'Reparto', color:[178,120,23], rows:[
       ['Empresa', `€${fmt(totals.empresa)}`],
-      ['Chofer', `€${fmt(totals.chofer)}`],
+      ['Vehículo', `€${fmt(totals.chofer)}`],
     ]},
     { heading:'Gastos y servicios', color:[178,58,58], rows:[
       ['Gastos variables', `€${fmt(totals.gastosVar)}`],

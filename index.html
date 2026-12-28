@@ -2661,7 +2661,7 @@ function resultadosBusquedaHTML(){
         <div class="busq-tit">${BUSQ_ICONO[r.clase] || ''} ${mcEsc(r.titulo)}${r.anulado ? ' <span class="tag anulado">anulado</span>' : ''}${r.recibo ? ` <span class="tag" style="color:var(--amber); border-color:var(--amber-dim);">Nº ${mcEsc(r.recibo)}</span>` : ''}</div>
         ${r.detalle ? `<div class="busq-det">${mcEsc(r.detalle)}</div>` : ''}
         ${r.chofer ? `<div class="busq-det">${mcEsc(r.chofer)}</div>` : ''}
-        ${r.clase === 'servicio' && !r.anulado ? `<button type="button" class="btn btn-ghost" style="margin-top:8px; font-size:15px; padding:11px; border-color:var(--amber-dim); color:var(--amber);" onclick="event.stopPropagation(); generarJustificante('${r.id}')">📄 Justificante</button>` : ''}
+        ${r.clase === 'servicio' ? `<button type="button" class="btn btn-ghost" style="margin-top:8px; font-size:15px; padding:11px; border-color:var(--amber-dim); color:var(--amber);" onclick="event.stopPropagation(); generarJustificante('${r.id}')">📄 Justificante</button>` : ''}
       </div>`;
     }).join('')}`;
 }
@@ -3210,7 +3210,7 @@ function siguienteRecibo(){
 const claveFH = (fecha, hora, defHora) => (fecha || '') + ' ' + (hora || defHora || '99:99');
 function asignarReciboSiToca(s){
   const r = state.recibos;
-  if(!r || !r.activo || !s || s.justifNum || s.estado === 'anulado') return false;
+  if(!r || !r.activo || !s || s.justifNum) return false; // los anulados también llevan número, como en el taxímetro
   if(claveFH(s.fecha, s.hora) <= claveFH(r.desde, r.desdeHora, '23:59')) return false;
   s.justifNum = siguienteRecibo();
   return true;
@@ -3252,7 +3252,7 @@ async function empezarNumeracion(){
   if(!fecha){ showToast('Pon la fecha de ese recibo'); return; }
   const corte = claveFH(fecha, hora, '23:59');
   const todos = todosLosServiciosRef();
-  const validos = todos.filter(s => s.estado !== 'anulado')
+  const validos = todos.slice() // los anulados también cuentan, como en el taxímetro
     .sort((a,b) => claveFH(a.fecha, a.hora).localeCompare(claveFH(b.fecha, b.hora)));
   const mismo = hora ? validos.find(s => s.fecha === fecha && s.hora === hora) : null;
   const posteriores = validos.filter(s => claveFH(s.fecha, s.hora) > corte);
@@ -3370,6 +3370,7 @@ function dibujarJustificante(doc, s, L){
   filaIva(pct(ivaPct), fmt(base), fmt(cuota), fmt(carrera));
   if(peaje) filaIva(pct(ivaPeajePct), fmt(basePeaje), fmt(cuotaPeaje), fmt(peaje));
   y += 4;
+  if(s.estado === 'anulado'){ y += 1; centro('*** SERVICIO ANULADO ***', true); }
   centro('******** COPIA ********');
   return y + 5;
 }
@@ -3377,7 +3378,6 @@ async function generarJustificante(servicioId){
   const loc = localizarServicio(servicioId);
   if(!loc){ showToast('Guarda primero el servicio'); return; }
   const s = loc.s;
-  if(s.estado === 'anulado'){ showToast('Ese servicio está anulado'); return; }
   const L = state.licencia || {};
   if(!L.titular || !L.nif || !L.numero){
     showToast('Primero rellena los datos de la licencia en Ajustes');

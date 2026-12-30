@@ -567,13 +567,14 @@ function cancelarAutoGuardado(avisar){
 function cancelarPorInteraccion(){
   cancelarAutoGuardado(true);
 }
-function programarGuardadoAutomaticoServicio(editingId, campoClaveId){
+function programarGuardadoAutomaticoServicio(editingId, campoClaveId, resumen){
   cancelarAutoGuardado(false);
   let restante = 3;
-  showToastPersistente(`Guardando en ${restante}s… toca la pantalla para cancelar`);
+  const pref = resumen ? resumen + ' — ' : '';
+  showToastPersistente(`${pref}Guardando en ${restante}s… toca la pantalla para cancelar`);
   autoGuardarIntervalo = setInterval(() => {
     restante--;
-    if(restante > 0) showToastPersistente(`Guardando en ${restante}s… toca la pantalla para cancelar`);
+    if(restante > 0) showToastPersistente(`${pref}Guardando en ${restante}s… toca la pantalla para cancelar`);
   }, 1000);
   autoGuardarTimer = setTimeout(() => {
     clearInterval(autoGuardarIntervalo);
@@ -775,6 +776,55 @@ function extraerFormaPago(texto){
 function quitarPalabrasDePago(texto){
   return texto.replace(/\b(en|con|por|de)?\s*(efectivo|contado|tarjetas?|transferencias?|abonados?)\b/gi, ' ').replace(/\s+/g,' ').trim();
 }
+/* Rellena todos los campos de un servicio con una sola frase. Lo primero es el importe y la forma de
+   pago; después, en el orden que se quiera, palabras clave seguidas de su valor:
+   "desde/origen …", "hasta/destino …", "cliente …", "autopista/peaje …", "propina …",
+   "descuento … (por ciento)", "anulado", y "nota …" (la nota siempre al final: se lleva todo lo que sigue).
+   Ej.: "quince con cincuenta tarjeta desde Praza de Galicia hasta aeropuerto cliente Hotel Araguaney nota pidió factura" */
+const DICTADO_CLAVES = {
+  origen:['origen','desde','recogida'], destino:['destino','hasta'], cliente:['cliente'],
+  autopista:['autopista','peaje','peajes'], propina:['propina','propinas'], descuento:['descuento'],
+  nota:['nota','notas','anotacion'],
+};
+function parsearDictadoServicio(texto){
+  const norm = w => normTxt(w).replace(/[.,;:!?¿¡]/g, '');
+  const tokens = String(texto || '').trim().split(/\s+/).filter(Boolean);
+  const claveDe = w => { const n = norm(w); for(const k in DICTADO_CLAVES){ if(DICTADO_CLAVES[k].includes(n)) return k; } return null; };
+  const seg = { cabeza:[] };
+  let actual = 'cabeza';
+  for(const t of tokens){
+    if(actual !== 'nota'){
+      const k = claveDe(t);
+      if(k){ actual = k; seg[k] = []; continue; }
+    }
+    (seg[actual] = seg[actual] || []).push(t);
+  }
+  const txt = k => (seg[k] || []).join(' ').replace(/^[\s,.:]+|[\s,.:]+$/g, '').trim();
+  const capital = t => t ? t.charAt(0).toUpperCase() + t.slice(1) : '';
+  const num = k => { const t = txt(k).toLowerCase().replace(/por\s*ciento|%|euros?/g, ' '); if(!t.trim()) return null; const n = extraerNumeroDeVoz(t); return (n === null || isNaN(n)) ? null : n; };
+  let cabeza = txt('cabeza').toLowerCase();
+  const anulado = /\banulad[oa]s?\b|\banular\b/.test(normTxt(cabeza));
+  cabeza = normTxt(cabeza).replace(/\banulad[oa]s?\b|\banular\b/g, ' ');
+  let pago = extraerFormaPago(cabeza);
+  if(!pago){ // por si dijo la forma de pago más tarde (pero nunca dentro de la nota)
+    const resto = ['origen','destino','cliente','autopista','propina','descuento'].map(txt).join(' ').toLowerCase();
+    pago = extraerFormaPago(resto);
+  }
+  const n = extraerNumeroDeVoz(quitarPalabrasDePago(cabeza));
+  const limpiarPago = k => capital(txt(k).replace(/\b(en|con|por)?\s*(efectivo|contado|tarjetas?|transferencias?|abonados?)\b/gi, ' ').replace(/\s+/g, ' ').trim());
+  return {
+    importe: (n === null || isNaN(n)) ? null : n,
+    pago,
+    origen: limpiarPago('origen'),
+    destino: limpiarPago('destino'),
+    cliente: limpiarPago('cliente'),
+    autopista: num('autopista'),
+    propina: num('propina'),
+    descuento: num('descuento'),
+    anulado,
+    nota: capital(txt('nota')),
+  };
+}
 function dictarImporteYPago(importeId, selectId, btnEl, autoGuardar, auto){
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if(!SpeechRecognition){
@@ -796,31 +846,26 @@ function dictarImporteYPago(importeId, selectId, btnEl, autoGuardar, auto){
   if(auto){ recognition.onstart = () => { try{ navigator.vibrate && navigator.vibrate(200); }catch(e){} }; }
   recognition.onresult = (event) => {
     const textoOriginal = event.results[0][0].transcript;
-    const textoLower = textoOriginal.toLowerCase();
-    const pago = extraerFormaPago(textoLower);
-    const textoNumero = quitarPalabrasDePago(textoLower);
-    const numero = extraerNumeroDeVoz(textoNumero);
-    const inputImporte = document.getElementById(importeId);
-    const selectPago = document.getElementById(selectId);
+    const d = parsearDictadoServicio(textoOriginal);
+    const pre = importeId.slice(0, importeId.indexOf('-') + 1); // 's-'
+    const poner = (id, v) => { const el = document.getElementById(pre + id); if(!el || v === null || v === undefined || v === '') return false; el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return true; };
     const mensajes = [];
-    let ambosReconocidos = false;
-    if(numero !== null && !isNaN(numero) && inputImporte){
-      inputImporte.value = round2(numero);
-      inputImporte.dispatchEvent(new Event('input', { bubbles: true }));
-      inputImporte.dispatchEvent(new Event('change', { bubbles: true }));
-      mensajes.push(`€${round2(numero)}`);
-    }
-    if(pago && selectPago){
-      selectPago.value = pago;
-      selectPago.dispatchEvent(new Event('change', { bubbles: true }));
-      mensajes.push(selectPago.options[selectPago.selectedIndex].text);
-    }
-    if(!mensajes.length){ showToast(`No se entendió importe ni forma de pago ("${textoOriginal}")`); return; }
-    ambosReconocidos = (numero !== null && !isNaN(numero) && !!pago);
+    if(d.importe !== null){ poner('importe', round2(d.importe)); mensajes.push(`€${fmt(round2(d.importe))}`); }
+    if(d.pago){ const sel = document.getElementById(selectId); if(sel){ sel.value = d.pago; sel.dispatchEvent(new Event('change', { bubbles: true })); mensajes.push(sel.options[sel.selectedIndex].text); } }
+    if(poner('origen', d.origen)) mensajes.push('de ' + d.origen);
+    if(poner('destino', d.destino)) mensajes.push('a ' + d.destino);
+    if(poner('cliente', d.cliente)) mensajes.push('cliente ' + d.cliente);
+    if(d.autopista !== null && poner('autopista-incluida', round2(d.autopista))) mensajes.push(`autopista €${fmt(round2(d.autopista))}`);
+    if(d.propina !== null && poner('propina', round2(d.propina))) mensajes.push(`propina €${fmt(round2(d.propina))}`);
+    if(d.descuento !== null && poner('descuento', round2(d.descuento))){ mensajes.push(`dto. ${fmt(round2(d.descuento))}%`); if(typeof previewDescuento === 'function') previewDescuento(); }
+    if(d.anulado && poner('estado', 'anulado')) mensajes.push('ANULADO');
+    if(poner('nota', d.nota)) mensajes.push('📝 nota');
+    if(!mensajes.length){ showToast(`No se entendió nada ("${textoOriginal}")`); return; }
+    const ambosReconocidos = (d.importe !== null && !!d.pago);
     if(autoGuardar && ambosReconocidos){
-      programarGuardadoAutomaticoServicio(state.editingServicioId || null, importeId);
+      programarGuardadoAutomaticoServicio(state.editingServicioId || null, importeId, mensajes.join(' · '));
     } else {
-      showToast(mensajes.join(' · '));
+      showToast(mensajes.join(' · ') + (d.importe === null ? ' · falta el importe' : !d.pago ? ' · falta la forma de pago' : ''));
     }
   };
   recognition.onerror = (event) => {
@@ -2107,7 +2152,11 @@ function renderServiciosTab(c){
     <div class="section-title">${editing ? 'Editar servicio' : 'Nuevo servicio'}<span class="sub">${propios.length} registrados</span></div>
     ${driverPillHTML()}
     <div class="card">
-      <button type="button" id="btn-dictar-servicio" class="btn btn-ghost" style="margin-bottom:14px; display:flex; align-items:center; justify-content:center; gap:8px;" onclick="dictarImporteYPago('s-importe','s-pago', this, true)">🎤 Dictar importe y forma de pago</button>
+      <button type="button" id="btn-dictar-servicio" class="btn btn-ghost" style="margin-bottom:14px; display:flex; align-items:center; justify-content:center; gap:8px;" onclick="dictarImporteYPago('s-importe','s-pago', this, true)">🎤 Dictar servicio</button>
+      <details class="notice-toggle" style="margin-top:-6px;"><summary>Cómo dictar</summary><div class="notice" style="font-size:14px; line-height:1.5;">Primero el <b>importe y la forma de pago</b>, y luego lo que quieras con su palabra:<br>
+      <b>desde</b> … <b>hasta</b> … <b>cliente</b> … <b>autopista</b> … <b>propina</b> … <b>descuento</b> … · di <b>anulado</b> si lo es · y la <b>nota</b> siempre al final.<br>
+      Ej.: «quince con cincuenta tarjeta desde Praza de Galicia hasta aeropuerto cliente Hotel Araguaney nota pidió factura».<br>
+      Solo se guarda solo si entiende importe y forma de pago.</div></details>
       <div class="row2 field">
         <div><label>Fecha</label><input type="date" id="s-fecha" value="${s.fecha}"></div>
         <div><label>Hora</label><input type="time" id="s-hora" value="${s.hora || ''}"></div>
@@ -3645,7 +3694,7 @@ function renderAjustesTab(c){
 
     <div class="card">
       <div class="subhead">Dictado por voz</div>
-      <div style="font-size:13px; color:var(--muted); margin-bottom:12px;">Al abrir la app en Servicios (también con "Ok Google, abre MiContable") empieza a escuchar sola: di el importe y la forma de pago (ej. "quince con cincuenta en efectivo") y el servicio se guarda a los 3 segundos. El móvil vibra cuando empieza a escuchar.</div>
+      <div style="font-size:13px; color:var(--muted); margin-bottom:12px;">Al abrir la app en Servicios (también con "Ok Google, abre MiContable") empieza a escuchar sola: di el importe y la forma de pago y, si quieres, desde, hasta, cliente, autopista, propina, descuento y nota (ej. "quince con cincuenta tarjeta desde Praza de Galicia hasta aeropuerto"). El servicio se guarda a los 3 segundos. El móvil vibra cuando empieza a escuchar.</div>
       <label style="display:flex; align-items:center; gap:10px; font-weight:600; font-size:15px;">
         <input type="checkbox" ${vozAlAbrirActiva() ? 'checked' : ''} onchange="setVozAlAbrir(this.checked)" style="width:22px; height:22px;"> Dictar al abrir la app
       </label>
